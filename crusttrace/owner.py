@@ -187,7 +187,8 @@ async def ask_build(question: str) -> dict:
     notes = [project[:5000]] if project else []
     sources = [source] if project else []
     for chunk in chunks:
-        match = re.match(r"^\s*([0-9a-f]{12})\s*\n", chunk)
+        # Entire emits either legacy hex IDs or 26-character Crockford Base32 ULIDs.
+        match = re.match(r"^\s*([0-9a-f]{12}|[0-7][0-9A-HJKMNP-TV-Z]{25})\s*\n", chunk)
         if match:
             label = f"Entire checkpoint {match[1]}"
             sources.append(label)
