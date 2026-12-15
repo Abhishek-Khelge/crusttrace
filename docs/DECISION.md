@@ -1,5 +1,7 @@
 # Why CrustTrace compares shifts before reporting a cause
 
+**Integrated main run (S1–S8).** With Cognee on, `control_diff` passed 8/8 with 1.00 precision and 1.00 recall, averaging 10.6 seconds per investigation and 1.5 seconds to first assessment. S8 escalated without a cause. The original comparison below covers S1–S7.
+
 **Keep `control_diff` as the default.** Both approaches found all five seeded causes. The difference was one salty slice at Berkeley. The LLM blamed sauce lot B-110, but three of five control shifts also used it. The control comparison left the case unresolved. That avoided a false report at a cost of 2.7 seconds per investigation on average.
 
 | Approach with Cognee | Correct scenarios | Precision | Recall | Mean seconds per investigation |
