@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import datetime
 
 from . import actions, config, llm, memory, records, store
@@ -205,11 +206,18 @@ async def investigate(inc_id: str) -> dict:
     inc.update({"mode": mode, "memory_enabled": settings["memory_enabled"], "status": "investigating"})
     store.save_incident(inc)
     trace = Trace()
+    t0 = time.monotonic()
+    timing: dict[str, float] = {}
+
+    def mark(step: str):
+        timing[step] = round(time.monotonic() - t0, 2)
+
     sid, issue = inc["store_id"], inc["issue_type"]
     ref = datetime.fromisoformat(inc["reference_time"])
     await _progress(inc, "assessment",
                     f"{len(inc['post_ids'])} {issue} complaint(s) at {sid}. Checking owner notes, lessons, "
                     f"lots, equipment and staffing" + ("." if settings["memory_enabled"] else " (Cognee is OFF)."))
+    mark("assessment_s")
 
     # 1) Memory first: lessons and owner notes.
     lessons, owner_notes = await asyncio.gather(
@@ -219,8 +227,10 @@ async def investigate(inc_id: str) -> dict:
                              ["owner_memory"], trace),
     )
 
+    mark("memory_s")
     # 2) Ops records from Cognee.
     recs, shifts = await gather_ops(sid, trace)
+    mark("ops_s")
     case_ids = sorted(set(inc["case_shift_ids"]))
     cases = [shifts[c] for c in case_ids if c in shifts]
     staff = records.by_type(recs, "STAFF")
@@ -236,6 +246,7 @@ async def investigate(inc_id: str) -> dict:
                     + (f"Shared differences: {', '.join(d['attribute'] for d in differences if d['in_all_cases']) or 'none'}."
                        if mode == "control_diff" else "LLM-only mode: no control diff."))
 
+    mark("diff_s")
     ctx = {"store_id": sid, "case_shifts": cases, "differences": differences, "records": recs,
            "owner_notes": owner_notes, "lessons": lessons, "trace": trace}
     findings: list[dict] = []
@@ -291,6 +302,7 @@ async def investigate(inc_id: str) -> dict:
     else:
         unresolved += lead.get("unresolved") or ["No input differs between complaint and control shifts."]
 
+    mark("diagnosis_s")
     if cause:
         cause["label"] = _strip_names(cause["label"], staff)
         cause["summary"] = _strip_names(cause["summary"], staff)
@@ -304,7 +316,7 @@ async def investigate(inc_id: str) -> dict:
         "diff": {"case_shifts": cases, "control_shifts": controls, "differing": differences},
         "evidence": trace.items, "verifier": verifier,
         "graph": build_graph(inc, cases, cause, recs, owner_hit, lesson_hit, weather),
-        "lessons_used": lessons[:600], "owner_notes_used": owner_notes[:600],
+        "lessons_used": lessons[:600], "owner_notes_used": owner_notes[:600], "timing": timing,
     })
     store.save_incident(inc)
     if cause:
