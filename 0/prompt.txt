@@ -1,0 +1,53 @@
+Background (from the session that started this one):
+CrustTrace is a hackathon project (Cognee track, "Company Brain"), due at 16:15 PST today, code freeze 16:00. It watches social posts about a fictional 5-store pizza chain "Slice & Co", groups complaints into incidents, and finds the root cause (store, shift, ingredient lot, equipment, supplier) from ops records stored in a Cognee knowledge graph, then notifies the owner and takes actions. Judges reward one working moment shown early and memory that is visible on screen. Read `README.md` and `CONTRACTS.md` first. The repo was imported from a working scaffold; doctor and the full Cognee load already pass in the main checkout against AIsa + Cognee 1.6.13 with local fastembed embeddings. Entire (entire.io) is enabled in the repo to record agent sessions. Two other sessions build in parallel: one owns the eval and diagnosis code (`investigate.py`, `eval.py`, `triage.py`), one owns data, the social collector, README and a verify script. The integrator merges your branch into main.
+
+Task:
+You own the CrustTrace web UI and API and make the 3-minute demo path work end to end in a real browser. Work only in your own worktree (check with `git rev-parse --show-toplevel` that you are not in `/Users/abhishekkhelge/AIHack/crusttrace` itself; that main checkout belongs to the integrator). Commit after each piece that works (Entire turns each commit into a checkpoint). Do not push.
+
+Files you own: `ui/index.html`, `crusttrace/app.py`, `crusttrace/pipeline.py`, `crusttrace/actions.py`, `crusttrace/owner.py`, `crusttrace/store.py`. Do NOT edit `crusttrace/investigate.py`, `crusttrace/eval.py`, `crusttrace/triage.py`, `crusttrace/llm.py`, `crusttrace/memory.py`, `crusttrace/social.py`, `data/`, `eval/`, `README.md`. If the demo breaks because of code in a file you don't own, describe the bug and the fix in your report instead of editing it.
+
+Setup (never open, cat or print `.env`; Entire transcripts become public):
+```
+cp /Users/abhishekkhelge/AIHack/crusttrace/.env ./.env
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python -m crusttrace.load --reset      # this worktree's own Cognee graph, about 2-3 minutes
+.venv/bin/uvicorn crusttrace.app:app --port 8001 # port 8000 is the integrator's; use 8001
+```
+Open http://localhost:8001 in the built-in browser and click through. While the load runs you can work on the UI against `MOCK_LLM=true MOCK_MEMORY=true` on port 8002, but verify the final path on real Cognee + AIsa.
+
+The demo path to make work (see `README.md` "Demo script" and `CONTRACTS.md` for API shapes):
+1. Graph button shows the Cognee graph (`/api/graph`) with ops data and posts.
+2. Owner chat: "Mission moved to a new tomato supplier on Monday." The reply confirms it was stored in `owner_memory`. Restart uvicorn: the note must still be recalled afterwards (it lives in Cognee on disk).
+3. "Simulate next post" sends the next post from `data/posts/live.json`. The feed shows a first assessment within 30 s, progress updates, then the final report: cause (sauce lot B-114 from the new supplier), confidence and verifier verdict, the owner note it used, an evidence panel listing every Cognee recall (dataset, query, snippet), and a graph-path panel that highlights Complaint → Shift → Lot → Supplier.
+4. Actions: ticket to the store manager and lot hold marked done; customer reply draft waits for an Approve click. Nothing public is sent without approval.
+5. Feedback: "Correct" plus a note such as "For sauce issues, check the walk-in fridge log too." becomes a Lesson. After a restart, simulating the SoMa sour post (`x_1104`) cites that lesson.
+6. Memory toggle off: the agent says it cannot name a cause.
+7. Ask-the-build panel answers "Why does CrustTrace compare against control stores?" from the `build_history` dataset.
+
+Make it demo-proof: no step may hang (timeouts on LLM and Cognee calls with a clear error state in the UI), status is always visible, and it reads well on a projector (large type, clear hierarchy, the cause and graph path above the fold). Keep it vanilla JS in one file, no build step. A small footer naming Cognee, AIsa and Entire is fine.
+
+Models: AIsa free tier only (`qwen3.7-flash`, `qwen-flash`), already set in `.env`; others return HTTP 402.
+
+Done when: all 7 steps work on real Cognee at :8001 and are committed. End your final message with which steps you verified in the browser, how long step 3 took (first assessment and final report), your branch name, and any bug you found in a file you don't own.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/abhishekkhelge/Library/Application Support/Claude/side-session-notes/local_4eba8388-b65b-4fe8-904e-fe292f13e272
+
+---
+
+<task-notification>
+<task-id>b7z95o73v</task-id>
+<tool-use-id>toolu_015iAYnPNuYYMmiKVFLZcPMq</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-abhishekkhelge-AIHack-crusttrace--claude-worktrees-ui-demo-1015e6/4e4ed728-c076-4f62-bab3-cdec21cae889/tasks/b7z95o73v.output</output-file>
+<status>completed</status>
+<summary>Background command "Build this worktree's Cognee graph from data" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bim0v234p</task-id>
+<tool-use-id>toolu_01KYQcmrHZceVhJzcqQ97ovs</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-abhishekkhelge-AIHack-crusttrace--claude-worktrees-ui-demo-1015e6/4e4ed728-c076-4f62-bab3-cdec21cae889/tasks/bim0v234p.output</output-file>
+<status>failed</status>
+<summary>Background command "Start the CrustTrace server on port 8001" failed with exit code 144</summary>
+</task-notification>
