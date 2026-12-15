@@ -45,6 +45,22 @@ Five category agents review the evidence. The lead chooses among eligible differ
 - **A misleading pass.** The early 7/7 run gave the verifier almost nothing to challenge. Once notes arrived, the score fell to 4/7. The verifier rejected S1 over generated advice, S2 over an earlier seal repair and S3 over the reason for switching couriers.
 - **The citation rule.** The verifier must quote a full owner note dated on or after the first complaint shift. Generated answers, lessons, prior incidents and advice cannot veto a diagnosis. A note that repeats the proposed value must negate it to qualify. The model still judges the meaning of the note.
 
+## Ablation
+
+All three runs used `control_diff` on the same seven scenarios. The means cover the six investigations.
+
+| Memory available | Precision | Recall | Mean seconds per investigation | Mean seconds to first assessment |
+| --- | ---: | ---: | ---: | ---: |
+| Cognee on | 1.00 | 1.00 | 13.6 | 1.3 |
+| No owner notes or incidents (`--no-owner-memory`) | 1.00 | 1.00 | 8.2 | 1.4 |
+| Cognee off (`--no-memory`) | 0.00* | 0.00 | 6.0 | 1.2 |
+
+Removing `owner_memory` and `incidents` left all seven outcomes unchanged. Operations records were enough for the five seeded diagnoses. This run showed no accuracy gain from owner notes or lessons. It did not test a case where a current owner note genuinely contradicts the shift log.
+
+With Cognee off, no shift records reached the comparison. S1–S6 were unresolved and S7 was rejected at triage, for 2/7 correct. This tests the loss of all retrieved evidence, including operations records. It cannot tell us how Cognee would compare with another way of retrieving the same records.
+
+\* The evaluator returns 0.00 for precision when there are no reports. The fraction itself is undefined.
+
 ## Reproduce the comparison
 
 With the seeded Cognee graph loaded, run these commands one at a time in the worktree. Both use the same settings and store.
@@ -52,6 +68,8 @@ With the seeded Cognee graph loaded, run these commands one at a time in the wor
 ```sh
 .venv/bin/python -m crusttrace.eval --mode llm_only
 .venv/bin/python -m crusttrace.eval --mode control_diff
+.venv/bin/python -m crusttrace.eval --no-memory
+.venv/bin/python -m crusttrace.eval --no-owner-memory
 ```
 
-The evaluator writes the scenario rows and timings to `eval/results_llm_only.json` and `eval/results_control_diff.json`. These files are ignored by Git.
+The evaluator writes scenario rows and timings to Git-ignored files in `eval/`. The comparison uses `results_llm_only.json` and `results_control_diff.json`. The ablations use `results_control_diff_nomemory.json` and `results_control_diff_noownermemory.json`.
