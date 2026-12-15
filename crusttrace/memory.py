@@ -104,6 +104,42 @@ async def _filter_to_datasets(entries: list, datasets: list[str]) -> list:
     return [e for e, i in zip(entries, ids) if i is None or _data_owner.get(i) in want]
 
 
+def _stitch(entries: list) -> list[str]:
+    """Cognee's chunker cuts record lines at chunk boundaries (e.g. the SoMa shift log splits
+    soma-02-2026-12-14-lunch across chunks 0 and 1), and a half line parses as an incomplete
+    record. Re-join consecutive chunks of the same document in chunk order; the cut is exact,
+    so plain concatenation restores the line."""
+    order: list = []
+    groups: dict[str, list] = {}
+    for e in entries:
+        did = _data_id(e)
+        meta = getattr(e, "metadata", None) or {}
+        idx = meta.get("chunk_index") if isinstance(meta, dict) else None
+        if did is None or not isinstance(idx, int):
+            order.append(("single", e))
+            continue
+        if did not in groups:
+            groups[did] = []
+            order.append(("doc", did))
+        groups[did].append((idx, _entry_text(e)))
+    out: list[str] = []
+    for kind, ref in order:
+        if kind == "single":
+            out.append(_entry_text(ref))
+            continue
+        parts = sorted(dict(groups[ref]).items())
+        run, last = [], None
+        for idx, text in parts:
+            if last is not None and idx != last + 1:
+                out.append("".join(run))
+                run = []
+            run.append(text)
+            last = idx
+        if run:
+            out.append("".join(run))
+    return out
+
+
 def _entry_text(e) -> str:
     for attr in ("text", "content", "answer", "search_result"):
         v = getattr(e, attr, None)
@@ -187,7 +223,7 @@ async def recall_chunks(query: str, datasets: list[str], trace: Trace | None = N
                 res = await cognee.recall(query, query_type=qtype, datasets=datasets,
                                           top_k=min(150, top_k * 3), auto_route=False)
                 res = (await _filter_to_datasets(list(res or []), datasets))[:top_k]
-                texts = [_entry_text(e) for e in res]
+                texts = _stitch(res)
             except Exception as exc:  # pragma: no cover - depends on Cognee build
                 log.warning("recall %s failed: %s", qtype, exc)
                 texts = []
