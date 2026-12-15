@@ -31,8 +31,10 @@ Answer the owner in 1-3 short sentences. Use the recalled memory when it helps, 
 record you used. If you stored a new fact, say in a few words that you saved it to memory."""
 
 LESSON_SYSTEM = """Turn an owner's feedback on a diagnosis into one reusable lesson for future
-investigations (max 30 words, plain English, start with "For <issue> complaints at <store>," or
-"For <issue> complaints,"). Keep any instruction from the owner's note. Return JSON: lesson."""
+investigations (max 30 words, plain English). Keep the owner's instruction in their words.
+Start with "For <issue> complaints," where <issue> is the input issue_type. Name a store only if the
+owner's note itself names one; a general note ("for sauce issues ...") applies to every store.
+Return JSON: lesson."""
 
 ASK_BUILD_SYSTEM = """Answer a question about how the CrustTrace app was built, using only the recalled
 build notes (Entire checkpoint excerpts). Quote the checkpoint ID if one is present. If the notes do
@@ -176,8 +178,14 @@ async def ask_build(question: str) -> dict:
     )
     context = (answer_ctx or "") + "\n" + "\n".join(chunks or [])
     ids = sorted(set(re.findall(r"\b[0-9a-f]{12}\b", context)))
+    real = [c for c in (chunks or []) if c.strip() and "Put the Entire checkpoint excerpt in this folder" not in c]
     if not context.strip():
         answer = "I found no build notes in the build_history dataset for that question."
+    elif not real and not ids:
+        # Only the placeholder README is loaded: do not let the LLM invent a build story.
+        answer = ("The build_history dataset has no Entire checkpoint excerpt yet, so I cannot answer from the "
+                  "build record. Save the excerpt as data/build/checkpoint_<id>.md and run "
+                  "`python -m crusttrace.load --only build`.")
     else:
         answer = await _timed(llm.chat(ASK_BUILD_SYSTEM, f"Question: {question}\n\nBuild notes:\n{context[:4000]}",
                                        task="ask_build", payload={"context": context}),

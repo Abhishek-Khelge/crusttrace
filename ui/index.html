@@ -599,6 +599,8 @@ function stepsHtml(inc, ups) {
     has("progress", /^Subagents/) || (memOff && has("final")) || (inc.mode === "llm_only" && has("final")), has("final"),
     has("action") || (has("final") && inc.status !== "investigating")];
   const names = ["Triage", "Recall memory", "Control diff", "Subagents", "Verifier", "Actions"];
+  if (memOff) return `<div class="steps">${names.map((n, k) => k < 2 ? `<span class="step done">✓ ${n}</span>`
+    : `<span class="step fail" title="Skipped: Cognee memory is off">✗ ${n}</span>`).join("")}</div>`;
   const firstOpen = done.indexOf(false);
   return `<div class="steps">${names.map((n, k) => {
     let c = done[k] ? "done" : (k === firstOpen ? (inc.status === "investigating" ? "run" : inc.status === "error" ? "fail" : "") : "");
