@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -198,6 +199,44 @@ async def forget_dataset(dataset: str) -> dict:
 
 
 # ------------------------------------------------------------------ read
+
+PROJECT_DATASET = "crusttrace_project"
+
+
+async def build_project_notes(question: str, trace: Trace) -> tuple[str, str]:
+    """Ask the Build only. Never add project answers to the local Cognee graph."""
+    if not enabled():
+        return "", ""
+    url = os.getenv("CRUSTTRACE_BUILD_COGNEE_URL", "").rstrip("/")
+    key = os.getenv("CRUSTTRACE_BUILD_COGNEE_KEY")
+    if url.startswith("https://") and key:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=4) as client:
+                response = await asyncio.wait_for(client.post(
+                    url + "/api/v1/recall", headers={"X-Api-Key": key},
+                    json={"query": question, "search_type": "CHUNKS",
+                          "datasets": [PROJECT_DATASET], "top_k": 4},
+                ), timeout=5)
+                response.raise_for_status()
+                rows = response.json()
+            if isinstance(rows, list):
+                notes = "\n".join(r["text"].strip() for r in rows if isinstance(r, dict)
+                                  and r.get("dataset_name") == PROJECT_DATASET
+                                  and isinstance(r.get("text"), str) and r["text"].strip())
+                if notes:
+                    trace.add(PROJECT_DATASET, question, notes)
+                    return notes, f"Cognee Cloud · {PROJECT_DATASET}"
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
+            log.warning("Build recall unavailable, using the exported project record")
+
+    try:
+        notes = (config.ROOT / "docs" / "crusttrace_project.md").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "", ""
+    trace.add(PROJECT_DATASET, question, notes)
+    return notes, f"Cognee export · {PROJECT_DATASET}"
 
 async def recall_chunks(query: str, datasets: list[str], trace: Trace | None = None, *,
                         top_k: int = 30) -> list[str]:

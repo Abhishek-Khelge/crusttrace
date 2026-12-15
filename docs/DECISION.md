@@ -74,6 +74,14 @@ With Cognee off, no shift records reached the comparison. S1–S6 were unresolve
 
 The table covers S1–S6, including unresolved investigations. Timing starts before triage and grouping. First assessment measures time to the initial status update. Total time ends when the investigation returns, with live actions and memory writes disabled. S7 ends at triage and is excluded. The shorter Cognee-off times produced no supported diagnoses.
 
+## Ask the Build demo
+
+With memory enabled, ask “Why did S6 stay unresolved when the LLM blamed B-110?” The source label distinguishes a live Cognee Cloud lookup from the [saved project export](crusttrace_project.md). The export works without a cloud key. The app still uses its configured model to answer.
+
+For live lookup, set `CRUSTTRACE_BUILD_COGNEE_URL` to the tenant HTTPS base URL and supply `CRUSTTRACE_BUILD_COGNEE_KEY` through the server's secret configuration. Restart the app. Only Ask the Build sends the question to the cloud recall endpoint, scoped to `crusttrace_project`. If the lookup fails or returns no matching records, the app uses the export. The export does not refresh automatically.
+
+Keep the export under `docs/`, outside the local data loader. Never load it into the operations graph. Local Entire checkpoint excerpts can appear alongside the project record, with their own source labels.
+
 ## Reproduce the comparison
 
 With the seeded Cognee graph loaded, run these commands one at a time in the worktree. Both use the same settings and store.
