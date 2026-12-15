@@ -9,8 +9,9 @@ from . import config, llm, memory
 
 
 async def main():
-    key = config.AISA_API_KEY
-    print(f"AISA_API_KEY: {'set (' + key[:7] + '...)' if key else 'MISSING'}")
+    print("AISA_API_KEY:", "set" if config.AISA_API_KEY else "missing")
+    if not config.AISA_API_KEY:
+        return False
     print(f"Agent model: {config.AGENT_MODEL}   fast model: {config.FAST_MODEL}")
     print(f"Cognee LLM: {os.environ.get('LLM_PROVIDER')} {os.environ.get('LLM_MODEL')} @ {os.environ.get('LLM_ENDPOINT')}")
     print(f"Cognee embeddings: {os.environ.get('EMBEDDING_PROVIDER')} {os.environ.get('EMBEDDING_MODEL')}")
@@ -22,9 +23,9 @@ async def main():
         out = await llm.chat("Reply with the word pong.", "ping", max_tokens=5)
         print(f"[ok] LLM replied {out.strip()!r} in {time.time() - t0:.1f}s")
     except Exception as exc:
-        print(f"[FAIL] LLM call: {exc}")
+        print(f"[FAIL] LLM call: {type(exc).__name__}")
         print("       Check AGENT_MODEL against: curl https://api.aisa.one/v1/models -H 'Authorization: Bearer $AISA_API_KEY'")
-        return
+        return False
 
     t0 = time.time()
     try:
@@ -34,11 +35,13 @@ async def main():
         ok = any("B-999" in t for t in texts)
         print(f"[{'ok' if ok else 'FAIL'}] Cognee recall returned {len(texts)} chunk(s); record found: {ok}")
         ans = await memory.recall_answer("Which sauce lot did doctor-01 use?", ["doctor_check"])
-        print(f"[ok] Cognee graph answer: {ans[:160]!r}")
+        graph_ok = bool(ans.strip())
+        print(f"[{'ok' if graph_ok else 'FAIL'}] Cognee graph answer received: {graph_ok}")
         await memory.forget_dataset("doctor_check")
+        return ok and graph_ok and bool(out.strip())
     except Exception as exc:
-        print(f"[FAIL] Cognee: {exc}")
+        print(f"[FAIL] Cognee: {type(exc).__name__}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(0 if asyncio.run(main()) else 1)
