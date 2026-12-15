@@ -41,9 +41,59 @@ Return JSON: attribute (the record field or factor you blame, e.g. sauce_lot, we
 value, summary (2 sentences), confidence (high, medium, low), unresolved (list)."""
 
 VERIFIER_SYSTEM = """You verify a proposed root cause before it is reported.
-You get the claim, code check results, owner notes and lessons.
-If an owner note or lesson contradicts the claim, say so.
-Return JSON: verdict (supported, contradicted or unresolved), reason (one sentence)."""
+You get the claim, the code check results, owner notes and lessons.
+Only lines on record (starting OWNERNOTE, LESSON or INCIDENT) are facts. A "Graph answer" is a generated
+summary that may generalize from other stores; never treat it as a fact.
+The claim is contradicted only when a line on record says the claimed cause was absent, not used, or a
+false reading on the complaint shifts (for example: the lot was thrown out before service; the thermometer
+was faulty that day).
+These are NOT contradictions: the reason a change was made, an earlier repair, a lesson that suggests
+checking something else first, a new hire, or a note that describes the same change (that supports the claim).
+Return JSON: verdict (supported, contradicted or unresolved), reason (one sentence),
+contradicting_line (the line on record copied verbatim, or "")."""
+
+
+def _on_record(*texts: str) -> list[str]:
+    lines = []
+    for t in texts:
+        lines += [m.group(0).strip() for m in _OWNER_LINE.finditer(t or "")]
+        lines += [m.group(0).strip() for m in _LESSON_LINE.finditer(t or "")]
+    return lines
+
+
+def _cited(line: str, on_record: list[str]) -> str | None:
+    """The on-record line the verifier quoted, or None if the quote is not on record."""
+    q = re.sub(r"\s+", " ", (line or "").strip()).lower()
+    if len(q) < 15:
+        return None
+    for rec in on_record:
+        r = re.sub(r"\s+", " ", rec).lower()
+        if q[:60] in r or r[:60] in q:
+            return rec
+    return None
+
+
+_ADVICE = re.compile(r"\b(check|look at|inspect|compare|make sure|watch)\b", re.I)
+_NEGATE = re.compile(r"\b(not|never|no|wasn't|didn't|isn't|thrown out|discarded|returned|faulty|"
+                     r"false reading|misread|wrong reading)\b", re.I)
+
+
+def _can_overturn(line: str, cause: dict, first_case: str) -> bool:
+    """Code-side limits on what may overturn the code checks. Only an owner note made on or after the
+    first complaint shift, that is not advice ('check X first'), and that does not simply describe the
+    same change. Lessons and past incidents are advice or other dates, never a contradiction."""
+    if not line.startswith("OWNERNOTE"):
+        return False
+    m = re.search(r"date=(\d{4}-\d{2}-\d{2})", line)
+    if m and first_case and m.group(1) < first_case:
+        return False
+    body = line.split("|", 1)[-1]
+    negated = bool(_NEGATE.search(body))
+    if _ADVICE.search(body) and not negated:
+        return False
+    if str(cause.get("value") or "").lower() in body.lower() and len(str(cause.get("value") or "")) > 2 and not negated:
+        return False
+    return True
 
 
 def _family_category(attr: str | None) -> str:
@@ -321,9 +371,17 @@ async def investigate(inc_id: str) -> dict:
             "claim": cause, "checks": checks, "code_verdict": code_verdict,
             "owner_notes": owner_notes[:1500], "lessons": lessons[:1500]}, model=config.AGENT_MODEL)
         verdict = code_verdict
-        if code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved"):
+        # The LLM can overturn the code checks only by quoting a note or lesson on record.
+        cited = _cited(v.get("contradicting_line") or "", _on_record(owner_notes, lessons))
+        if cited and not _can_overturn(cited, cause, min(c["date"] for c in cases)):
+            cited = None
+        if code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved") and cited:
             verdict = "unresolved"
-            checks.append({"name": "owner_notes", "passed": False, "detail": v.get("reason", "")})
+            checks.append({"name": "owner_notes", "passed": False, "detail": f"{v.get('reason', '')} On record: {cited}"})
+        elif code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved"):
+            checks.append({"name": "owner_notes", "passed": True,
+                           "detail": "No owner note or lesson on record contradicts the claim. "
+                                     f"(Verifier concern not backed by a note: {v.get('reason', '')})"})
         else:
             checks.append({"name": "owner_notes", "passed": True, "detail": v.get("reason", "No contradiction found.")})
         cause["verdict"] = verdict
