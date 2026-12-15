@@ -19,6 +19,11 @@ def _get_client():
     return _client
 
 
+def _extra(model: str) -> dict:
+    """Qwen 3.x models think by default on AIsa; thinking off keeps calls near 1 s."""
+    return {"extra_body": {"enable_thinking": False}} if model.startswith("qwen3") else {}
+
+
 def _parse_json(text: str) -> dict:
     text = (text or "").strip()
     try:
@@ -39,11 +44,13 @@ async def chat(system: str, user: str, *, model: str | None = None, max_tokens: 
     if config.MOCK_LLM:
         return _mock_text(task, payload or {}, user)
     client = _get_client()
+    model = model or config.FAST_MODEL
     resp = await client.chat.completions.create(
-        model=model or config.FAST_MODEL,
+        model=model,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         max_tokens=max_tokens,
         temperature=0.2,
+        **_extra(model),
     )
     return resp.choices[0].message.content or ""
 
@@ -56,21 +63,24 @@ async def json_chat(task: str, system: str, payload: dict, *, model: str | None 
     client = _get_client()
     user = json.dumps(payload, ensure_ascii=False, default=str)
     sys = system + "\nReply with one JSON object only."
+    model = model or config.FAST_MODEL
     try:
         resp = await client.chat.completions.create(
-            model=model or config.FAST_MODEL,
+            model=model,
             messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
             max_tokens=max_tokens,
             temperature=0.1,
+            **_extra(model),
         )
     except Exception:
         # Some gateway models reject response_format; retry without it.
         resp = await client.chat.completions.create(
-            model=model or config.FAST_MODEL,
+            model=model,
             messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
             max_tokens=max_tokens,
             temperature=0.1,
+            **_extra(model),
         )
     return _parse_json(resp.choices[0].message.content or "")
 

@@ -17,8 +17,8 @@ def _flag(name: str, default: str = "false") -> bool:
 AISA_API_KEY = os.getenv("AISA_API_KEY", "")
 AISA_BASE_URL = os.getenv("AISA_BASE_URL", "https://api.aisa.one/v1")
 AISA_DATA_URL = os.getenv("AISA_DATA_URL", "https://api.aisa.one/apis/v1")
-AGENT_MODEL = os.getenv("AGENT_MODEL", "gpt-4.1-mini")  # lead investigator, verifier
-FAST_MODEL = os.getenv("FAST_MODEL", AGENT_MODEL)  # triage, subagents, summarizer
+AGENT_MODEL = os.getenv("AGENT_MODEL", "qwen3.7-flash")  # lead investigator, verifier
+FAST_MODEL = os.getenv("FAST_MODEL", "qwen-flash")  # triage, subagents, summarizer
 COGNEE_MODEL = os.getenv("COGNEE_MODEL", FAST_MODEL)  # graph extraction inside Cognee
 
 # Test switches. MOCK_LLM replaces the LLM with rules (offline tests only).
