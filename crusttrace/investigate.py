@@ -44,7 +44,8 @@ VERIFIER_SYSTEM = """You verify a proposed root cause before it is reported.
 You get the claim, the code check results, owner notes and lessons.
 Only lines on record (starting OWNERNOTE, LESSON or INCIDENT) are facts. A "Graph answer" is a generated
 summary that may generalize from other stores; never treat it as a fact.
-The claim is contradicted only when a line on record says the claimed cause was absent, not used, or a
+Only a dated OWNERNOTE on or after the first complaint shift can overturn a claim. Lessons and past
+incidents are context only. The note must say the claimed cause was absent, not used, or a
 false reading on the complaint shifts (for example: the lot was thrown out before service; the thermometer
 was faulty that day).
 These are NOT contradictions: the reason a change was made, an earlier repair, a lesson that suggests
@@ -54,21 +55,19 @@ contradicting_line (the line on record copied verbatim, or "")."""
 
 
 def _on_record(*texts: str) -> list[str]:
-    lines = []
-    for t in texts:
-        lines += [m.group(0).strip() for m in _OWNER_LINE.finditer(t or "")]
-        lines += [m.group(0).strip() for m in _LESSON_LINE.finditer(t or "")]
-    return lines
+    # A generated graph answer can itself contain record-shaped lines.
+    return [line.strip() for text in texts
+            for line in (text or "").partition("Graph answer:")[0].splitlines()
+            if line.startswith(("OWNERNOTE ", "LESSON ", "INCIDENT "))]
 
 
-def _cited(line: str, on_record: list[str]) -> str | None:
+def _cited(line: str | None, on_record: list[str]) -> str | None:
     """The on-record line the verifier quoted, or None if the quote is not on record."""
-    q = re.sub(r"\s+", " ", (line or "").strip()).lower()
-    if len(q) < 15:
+    if not isinstance(line, str):
         return None
+    q = " ".join(line.split()).casefold()
     for rec in on_record:
-        r = re.sub(r"\s+", " ", rec).lower()
-        if q[:60] in r or r[:60] in q:
+        if q == " ".join(rec.split()).casefold():
             return rec
     return None
 
@@ -82,18 +81,19 @@ def _can_overturn(line: str, cause: dict, first_case: str) -> bool:
     """Code-side limits on what may overturn the code checks. Only an owner note made on or after the
     first complaint shift, that is not advice ('check X first'), and that does not simply describe the
     same change. Lessons and past incidents are advice or other dates, never a contradiction."""
-    if not line.startswith("OWNERNOTE"):
+    m = re.match(r"OWNERNOTE date=(\d{4}-\d{2}-\d{2})\s*\|", line)
+    if not m or not first_case:
         return False
-    m = re.search(r"date=(\d{4}-\d{2}-\d{2})", line)
-    if m and first_case and m.group(1) < first_case:
+    try:
+        if datetime.fromisoformat(m.group(1)) < datetime.fromisoformat(first_case):
+            return False
+    except ValueError:
         return False
     body = line.split("|", 1)[-1]
-    negated = bool(_NEGATE.search(body))
-    if _ADVICE.search(body) and not negated:
+    if _ADVICE.search(body):
         return False
-    if str(cause.get("value") or "").lower() in body.lower() and len(str(cause.get("value") or "")) > 2 and not negated:
-        return False
-    return True
+    value = str(cause.get("value") or "").lower()
+    return not value or value not in body.lower() or bool(_NEGATE.search(body))
 
 
 def _family_category(attr: str | None) -> str:
@@ -367,13 +367,14 @@ async def investigate(inc_id: str) -> dict:
         checks = code_checks({"attribute": attr, "diff": d}, cases, controls, shifts, recs, ref, complaint_ids)
         passed = all(c["passed"] for c in checks)
         code_verdict = "supported" if passed else ("contradicted" if not d["in_all_cases"] else "unresolved")
+        first_case = min(c["date"] for c in cases)
         v = await llm.json_chat("verifier", VERIFIER_SYSTEM, {
-            "claim": cause, "checks": checks, "code_verdict": code_verdict,
+            "claim": cause, "checks": checks, "code_verdict": code_verdict, "first_case": first_case,
             "owner_notes": owner_notes[:1500], "lessons": lessons[:1500]}, model=config.AGENT_MODEL)
         verdict = code_verdict
-        # The LLM can overturn the code checks only by quoting a note or lesson on record.
-        cited = _cited(v.get("contradicting_line") or "", _on_record(owner_notes, lessons))
-        if cited and not _can_overturn(cited, cause, min(c["date"] for c in cases)):
+        # Only a complete owner note can overturn a supported cause.
+        cited = _cited(v.get("contradicting_line"), _on_record(owner_notes))
+        if cited and not _can_overturn(cited, cause, first_case):
             cited = None
         if code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved") and cited:
             verdict = "unresolved"
