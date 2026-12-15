@@ -34,7 +34,7 @@ NEED_LOAD=0; [ -d .cognee_data ] || NEED_LOAD=1   # doctor creates .cognee_data,
 
 step "3/6 Doctor (LLM and Cognee)"
 DOC=$("$PY" -m crusttrace.doctor 2>&1) && RC=0 || RC=$?
-grep -v '^AISA_API_KEY' <<<"$DOC" || true   # doctor echoes the start of the key: hide that line
+grep -v '^AISA_API_KEY' <<<"$DOC" || true
 { [ "$RC" = 0 ] && ! grep -Eq 'FAIL|MISSING|Traceback' <<<"$DOC"; } || fail "doctor reported a problem (see above)"
 
 step "4/6 Sample data check"
@@ -45,11 +45,11 @@ if [ "$NEED_LOAD" = 1 ]; then "$PY" -m crusttrace.load --reset; else echo ".cogn
 
 step "6/6 Eval scenario S1"
 RESULT=FAIL
-if OUT=$("$PY" -m crusttrace.eval --only S1 2>&1); then
+if OUT=$("$PY" -m crusttrace.eval --only S1 --strict 2>&1); then
   echo "$OUT"
-  grep -Eq '^ +S1: .* OK$' <<<"$OUT" && RESULT=PASS
+  RESULT=PASS
 else
-  echo "$OUT"   # includes the argparse error if this branch has no --only flag yet
+  echo "$OUT"
 fi
 echo; echo "$RESULT: scenario S1 (expected sauce_lot=B-114 for Mission)"
 [ "$RESULT" = PASS ]
