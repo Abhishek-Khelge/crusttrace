@@ -122,7 +122,8 @@ def open_incident_for(store_id: str, issue_family: str) -> dict | None:
     for summary in list_incidents():
         if summary["store_id"] == store_id and summary["status"] in ("investigating", "reported"):
             inc = get_incident(summary["id"])
-            if inc and inc.get("issue_family") == issue_family:
+            # Eval incidents stay queryable for debugging but must never absorb a live post.
+            if inc and not inc.get("eval") and inc.get("issue_family") == issue_family:
                 return inc
     return None
 
