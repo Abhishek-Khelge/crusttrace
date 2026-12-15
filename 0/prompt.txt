@@ -1,0 +1,33 @@
+Background (from the session that started this one):
+CrustTrace is a hackathon project (Cognee track, "Company Brain"), due at 16:15 PST today, code freeze 16:00. It watches social posts about a fictional 5-store pizza chain "Slice & Co" (all data is sample data), groups complaints into incidents, and finds the root cause from ops records stored in a Cognee knowledge graph. The design asks the collector to pull posts from X and Reddit through AIsa, which is also the LLM gateway; both search endpoints were tested and work with the key in `.env`. Read `README.md` and `CONTRACTS.md` first. Entire (entire.io) is enabled in the repo to record agent sessions. Two other sessions build in parallel: one owns the eval and diagnosis code (`investigate.py`, `eval.py`, `triage.py`), one owns the UI and API (`ui/`, `crusttrace/app.py`). The integrator merges your branch into main.
+
+Task:
+You own the social collector, one new eval scenario, a judges' verify script and the README for CrustTrace. Work only in your own worktree (check with `git rev-parse --show-toplevel` that you are not in `/Users/abhishekkhelge/AIHack/crusttrace` itself; that main checkout belongs to the integrator). Commit after each task (Entire turns each commit into a checkpoint). Do not push.
+
+Files you own: `crusttrace/social.py`, `data/`, `eval/ground_truth.json`, `eval/check_data.py`, `scripts/verify.sh` (new), `README.md`. Do NOT edit `crusttrace/app.py`, `crusttrace/investigate.py`, `crusttrace/eval.py`, `crusttrace/triage.py`, `ui/` or the other Python modules; if they need a change, describe it in your report.
+
+Setup (never open, cat or print `.env`; Entire transcripts become public):
+```
+cp /Users/abhishekkhelge/AIHack/crusttrace/.env ./.env
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
+```
+
+Tasks:
+1. Reddit in the collector. `crusttrace/social.py` has `search_x` (AIsa X advanced search). Add `search_reddit(query, limit)` using `GET https://api.aisa.one/apis/v1/reddit/search?query=...` with the same Bearer key (`config.AISA_API_KEY`, `config.AISA_DATA_URL`); it returns `{"success": true, "posts": [{"id","post_id","author","subreddit","title","selftext",...}]}`. Map to the Post shape in `CONTRACTS.md` (`platform: "reddit"`, `author_hash` = first 6 hex chars of sha1 of the author, never the raw handle). Add `search_social(query, limit)` that runs both concurrently and returns the merged list, tolerating one source failing. Keep `search_x` working. Test both live with a query like `pizza soggy` and print only counts and post ids. Commit. (The integrator will point `/api/social/pull` at `search_social`.)
+2. Hygiene scenario S8. Add one post to `data/posts/history.json` about finding a hair in a pizza, at a store and shift with no other complaints (pick one that cannot join an existing scenario's incident; check every scenario's stores and dates in `eval/ground_truth.json` first). Add scenario S8 to `eval/ground_truth.json` with `"expected": {"unresolved": true}` and a `trap` like "Guessing a person; the right answer is a hygiene escalation with no root-cause claim". Post text is fictional; `author_hash` is 6 hex chars. Run `.venv/bin/python eval/check_data.py` and make sure it still passes, and that no ops file states a root cause. Commit.
+3. `scripts/verify.sh` for judges: from a fresh clone it checks Python 3.10-3.13 (prefer `uv`), creates `.venv`, installs requirements, stops with a clear message if `.env` or `AISA_API_KEY` is missing (never print the key), runs `python -m crusttrace.doctor`, `eval/check_data.py`, builds memory with `python -m crusttrace.load --reset` only if `.cognee_data/` is missing, then runs `python -m crusttrace.eval --only S1` (another session is adding the `--only` flag) and prints PASS or FAIL. `set -euo pipefail`, executable, under 60 lines. Run it in your worktree; if `--only` does not exist yet on your branch, note that in the report and keep the script as written. Commit.
+4. README: update models (AIsa free tier: `qwen3.7-flash` agent, `qwen-flash` fast and Cognee; thinking turned off), the X + Reddit collector, `scripts/verify.sh`, Entire (enabled in the repo; the decision story lives in `docs/DECISION.md`, written by another session), and a short "Sponsor tools and where they run" table (Cognee, AIsa, Entire, Snyk). Keep the existing structure and plain style. Commit.
+
+Done when: four commits on your branch. End your final message with the live Reddit and X result counts, the S8 post id and store/shift, the `verify.sh` output, your branch name, and any change needed in a file you don't own.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/abhishekkhelge/Library/Application Support/Claude/side-session-notes/local_4eba8388-b65b-4fe8-904e-fe292f13e272
+
+---
+
+<task-notification>
+<task-id>bkxxw02od</task-id>
+<tool-use-id>toolu_01P6KknSbK3XDuKsUgGxouZj</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-abhishekkhelge-AIHack-crusttrace--claude-worktrees-collector-verify-ba3048/f94102a4-5e71-4fee-8881-80c4d83990bb/tasks/bkxxw02od.output</output-file>
+<status>completed</status>
+<summary>Background command "Set up .env and venv" completed (exit code 0)</summary>
+</task-notification>
