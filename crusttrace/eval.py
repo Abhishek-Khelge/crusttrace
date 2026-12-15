@@ -2,6 +2,7 @@
   python -m crusttrace.eval                       # control_diff, Cognee on
   python -m crusttrace.eval --mode llm_only       # the v1 baseline from the decision story
   python -m crusttrace.eval --no-memory           # ablation: Cognee off
+  python -m crusttrace.eval --only S1 --strict    # one scenario (or S1,S3); exit 1 on a miss
 """
 from __future__ import annotations
 
@@ -29,14 +30,27 @@ def _match(expected: dict, cause: dict | None, reported: bool) -> bool:
     return cause.get("attribute") == expected.get("attribute") and str(cause.get("value")) == str(expected.get("value"))
 
 
-async def run(mode: str, memory_on: bool) -> dict:
+def _scenarios(only: list[str] | None) -> list[dict]:
+    all_sc = json.loads((config.ROOT / "eval" / "ground_truth.json").read_text())
+    if not only:
+        return all_sc
+    want = {o.strip().upper() for o in only if o.strip()}
+    picked = [sc for sc in all_sc if sc["scenario"].upper() in want]
+    missing = want - {sc["scenario"].upper() for sc in picked}
+    if missing:
+        raise SystemExit(f"Unknown scenario(s): {', '.join(sorted(missing))}. "
+                         f"Known: {', '.join(sc['scenario'] for sc in all_sc)}")
+    return picked
+
+
+async def run(mode: str, memory_on: bool, only: list[str] | None = None) -> dict:
     await memory.setup()
     saved = config.load_settings()
     config.save_settings({"mode": mode, "memory_enabled": memory_on})
     posts = _posts()
     rows = []
     try:
-        for sc in json.loads((config.ROOT / "eval" / "ground_truth.json").read_text()):
+        for sc in _scenarios(only):
             exp = sc["expected"]
             if exp.get("no_action"):
                 p = posts[sc["post_ids"][0]]
@@ -76,7 +90,7 @@ async def run(mode: str, memory_on: bool) -> dict:
     recall = sum(r["correct"] for r in known) / len(known) if known else 0.0
     summary = {"mode": mode, "memory": memory_on, "precision": round(precision, 2), "recall": round(recall, 2),
                "correct": sum(r["correct"] for r in rows), "total": len(rows), "rows": rows}
-    name = f"results_{mode}{'' if memory_on else '_nomemory'}.json"
+    name = f"results_{mode}{'' if memory_on else '_nomemory'}{'_only_' + '_'.join(only) if only else ''}.json"
     (config.ROOT / "eval" / name).write_text(json.dumps(summary, indent=2))
     print(f"\nmode={mode} memory={'on' if memory_on else 'OFF'}")
     for r in rows:
@@ -89,5 +103,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="control_diff", choices=["control_diff", "llm_only"])
     ap.add_argument("--no-memory", action="store_true")
+    ap.add_argument("--only", help="run only these scenarios, e.g. S1 or S1,S3")
+    ap.add_argument("--strict", action="store_true", help="exit 1 if any scenario misses (for verify scripts)")
     args = ap.parse_args()
-    asyncio.run(run(args.mode, not args.no_memory))
+    only = [o.strip() for o in args.only.split(",")] if args.only else None
+    result = asyncio.run(run(args.mode, not args.no_memory, only))
+    if args.strict and result["correct"] < result["total"]:
+        raise SystemExit(1)
