@@ -1,12 +1,22 @@
 """LLM calls through AIsa's OpenAI-compatible endpoint, with a rule-based mock for offline tests."""
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
+import random
 import re
 
 from . import config
 
+log = logging.getLogger("crusttrace.llm")
 _client = None
+# AIsa's free tier answers bursts with HTTP 429. Cap parallel calls and back off instead of
+# switching models. LLM_CONCURRENCY=2 if 429s persist.
+_CONCURRENCY = max(1, int(os.getenv("LLM_CONCURRENCY", "4")))
+_sem: asyncio.Semaphore | None = None
+_RETRIES = 5
 
 
 def _get_client():
@@ -15,8 +25,34 @@ def _get_client():
         from openai import AsyncOpenAI
 
         _client = AsyncOpenAI(api_key=config.AISA_API_KEY or "missing", base_url=config.AISA_BASE_URL,
-                              timeout=60)
+                              timeout=60, max_retries=0)  # retries are handled in _create
     return _client
+
+
+def _retryable(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status is not None:
+        return status == 429 or status >= 500
+    name = type(exc).__name__
+    return name in ("APITimeoutError", "APIConnectionError", "RateLimitError")
+
+
+async def _create(**kwargs):
+    """One chat completion with a concurrency cap and backoff on 429 / 5xx / timeouts."""
+    global _sem
+    if _sem is None:
+        _sem = asyncio.Semaphore(_CONCURRENCY)
+    client = _get_client()
+    for attempt in range(_RETRIES):
+        try:
+            async with _sem:
+                return await client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if not _retryable(exc) or attempt == _RETRIES - 1:
+                raise
+            wait = min(20.0, 1.5 * 2 ** attempt) + random.random()
+            log.warning("LLM %s failed (%s); retry %d in %.1fs", kwargs.get("model"), exc, attempt + 1, wait)
+            await asyncio.sleep(wait)
 
 
 def _extra(model: str) -> dict:
@@ -43,9 +79,8 @@ async def chat(system: str, user: str, *, model: str | None = None, max_tokens: 
                task: str = "chat", payload: dict | None = None) -> str:
     if config.MOCK_LLM:
         return _mock_text(task, payload or {}, user)
-    client = _get_client()
     model = model or config.FAST_MODEL
-    resp = await client.chat.completions.create(
+    resp = await _create(
         model=model,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         max_tokens=max_tokens,
@@ -60,12 +95,11 @@ async def json_chat(task: str, system: str, payload: dict, *, model: str | None 
     """Ask for one JSON object. `payload` is sent as the user message."""
     if config.MOCK_LLM:
         return _mock_json(task, payload)
-    client = _get_client()
     user = json.dumps(payload, ensure_ascii=False, default=str)
     sys = system + "\nReply with one JSON object only."
     model = model or config.FAST_MODEL
     try:
-        resp = await client.chat.completions.create(
+        resp = await _create(
             model=model,
             messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
@@ -73,9 +107,11 @@ async def json_chat(task: str, system: str, payload: dict, *, model: str | None 
             temperature=0.1,
             **_extra(model),
         )
-    except Exception:
+    except Exception as exc:
+        if _retryable(exc):
+            raise
         # Some gateway models reject response_format; retry without it.
-        resp = await client.chat.completions.create(
+        resp = await _create(
             model=model,
             messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
             max_tokens=max_tokens,
