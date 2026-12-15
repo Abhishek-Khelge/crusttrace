@@ -57,6 +57,7 @@ class SettingsIn(BaseModel):
 
 
 class PullIn(BaseModel):
+    limit: int = 10
     query: str = "\"Slice & Co\" pizza"
 
 
@@ -253,10 +254,8 @@ async def set_settings(body: SettingsIn):
 
 @app.post("/api/social/pull")
 async def social_pull(body: PullIn):
-    # search_social (X + Reddit) lands from the collector branch; fall back to X only before that merge.
-    search = getattr(social, "search_social", None) or social.search_x
     try:
-        return {"posts": await asyncio.wait_for(search(body.query), PULL_TIMEOUT)}
+        return {"posts": await asyncio.wait_for(social.search_social(body.query, body.limit), PULL_TIMEOUT)}
     except asyncio.TimeoutError:
         raise HTTPException(504, f"AIsa search took longer than {PULL_TIMEOUT}s")
     except Exception as exc:
