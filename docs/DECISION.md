@@ -61,6 +61,19 @@ With Cognee off, no shift records reached the comparison. S1–S6 were unresolve
 
 \* The evaluator returns 0.00 for precision when there are no reports. The fraction itself is undefined.
 
+## Latency
+
+**The full control run met both targets.** Its slowest first assessment took 1.7 seconds against a target under 30 seconds. The five investigations that returned supported diagnoses averaged 13.9 seconds and took at most 17.2 seconds, below the two-minute target.
+
+| Run | First assessment mean (s) | First assessment max (s) | Investigation mean (s) | Investigation max (s) |
+| --- | ---: | ---: | ---: | ---: |
+| LLM only | 1.7 | 3.0 | 10.9 | 14.4 |
+| Control comparison, Cognee on | 1.3 | 1.7 | 13.6 | 17.2 |
+| Control comparison, no owner notes or incidents | 1.4 | 2.0 | 8.2 | 9.8 |
+| Control comparison, Cognee off | 1.2 | 1.4 | 6.0 | 6.6 |
+
+The table covers S1–S6, including unresolved investigations. Timing starts before triage and grouping. First assessment measures time to the initial status update. Total time ends when the investigation returns, with live actions and memory writes disabled. S7 ends at triage and is excluded. The shorter Cognee-off times produced no supported diagnoses.
+
 ## Reproduce the comparison
 
 With the seeded Cognee graph loaded, run these commands one at a time in the worktree. Both use the same settings and store.
