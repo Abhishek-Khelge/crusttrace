@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.crusttrace/
+.cognee_data/
+.cognee_system/
+ui/preview.png
+eval/results_*.json
+.cognee_system/
+.entire/settings.local.json
+logs/
+*.log
+.DS_Store

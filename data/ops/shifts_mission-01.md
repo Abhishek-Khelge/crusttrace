@@ -1,0 +1,10 @@
+# Shift log: mission-01
+
+SHIFT id=mission-01-2026-12-12-lunch | store=mission-01 | date=2026-12-12 | shift=lunch | dough_batch=D-1212-MI | sauce_lot=B-109 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=517 | walkin_max_f=38 | staff_count=5 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-12-dinner | store=mission-01 | date=2026-12-12 | shift=dinner | dough_batch=D-1212-MI | sauce_lot=B-109 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=521 | walkin_max_f=38 | staff_count=6 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-13-lunch | store=mission-01 | date=2026-12-13 | shift=lunch | dough_batch=D-1213-MI | sauce_lot=B-109 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=520 | walkin_max_f=39 | staff_count=5 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-13-dinner | store=mission-01 | date=2026-12-13 | shift=dinner | dough_batch=D-1213-MI | sauce_lot=B-109 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=517 | walkin_max_f=38 | staff_count=6 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-14-lunch | store=mission-01 | date=2026-12-14 | shift=lunch | dough_batch=D-1214-MI | sauce_lot=B-109 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=523 | walkin_max_f=38 | staff_count=5 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-14-dinner | store=mission-01 | date=2026-12-14 | shift=dinner | dough_batch=D-1214-MI | sauce_lot=B-114 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=520 | walkin_max_f=38 | staff_count=6 | new_hire_on_shift=no | courier=DoorDrive
+SHIFT id=mission-01-2026-12-15-lunch | store=mission-01 | date=2026-12-15 | shift=lunch | dough_batch=D-1215-MI | sauce_lot=B-114 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=520 | walkin_max_f=38 | staff_count=5 | new_hire_on_shift=yes | courier=DoorDrive
+SHIFT id=mission-01-2026-12-15-dinner | store=mission-01 | date=2026-12-15 | shift=dinner | dough_batch=D-1215-MI | sauce_lot=B-114 | cheese_lot=C-551 | proof_hours=24 | oven_avg_f=520 | walkin_max_f=38 | staff_count=6 | new_hire_on_shift=no | courier=DoorDrive
