@@ -8,8 +8,8 @@ recalled text and names a cause on its own, with no diff and no verifier.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
+import time
 from datetime import datetime
 
 from . import actions, config, llm, memory, records, store
@@ -17,6 +17,7 @@ from .memory import Trace
 from .triage import all_complaint_shift_ids
 
 CATEGORIES = ["ingredient_lot", "equipment", "process", "environment", "supplier"]
+_HYGIENE = re.compile(r"\b(hair|bug|cockroach|roach|dirty|mold|mould|rat|mouse|food poisoning|sick)\b", re.I)
 
 SUBAGENT_SYSTEM = """You are the {category} investigator for a pizza chain incident.
 You get the complaint shifts, the differences found between complaint shifts and control shifts,
@@ -35,14 +36,68 @@ Return JSON: attribute (string or null), value (string or null), summary (2-3 pl
 evidence), confidence (high, medium or low), unresolved (list of short strings)."""
 
 LLM_ONLY_SYSTEM = """You investigate customer complaints for a pizza chain.
-Read the complaints and the recalled records and name the single most likely root cause.
-Return JSON: attribute (the record field or factor you blame, e.g. sauce_lot, weather, new_hire_on_shift),
-value, summary (2 sentences), confidence (high, medium, low), unresolved (list)."""
+Use the complaint shifts, recalled records, owner notes and lessons to identify the single most
+likely root cause of the complaints. Never blame an individual employee.
+Return JSON: attribute (sauce_lot, cheese_lot, dough_batch, proof_hours, oven_avg_f, walkin_max_f,
+staff_count, new_hire_on_shift, courier, weather or other), value (the recorded ID or name for lots,
+batches and couriers, high or low for numeric readings), summary (2 sentences citing the evidence),
+confidence (high, medium or low), unresolved (list). If nothing explains the complaints, set
+attribute and value to null and explain what remains unresolved."""
 
 VERIFIER_SYSTEM = """You verify a proposed root cause before it is reported.
-You get the claim, code check results, owner notes and lessons.
-If an owner note or lesson contradicts the claim, say so.
-Return JSON: verdict (supported, contradicted or unresolved), reason (one sentence)."""
+You get the claim, the code check results, owner notes and lessons.
+Only lines on record (starting OWNERNOTE, LESSON or INCIDENT) are facts. A "Graph answer" is a generated
+summary that may generalize from other stores; never treat it as a fact.
+Only a dated OWNERNOTE on or after the first complaint shift can overturn a claim. Lessons and past
+incidents are context only. The note must say the claimed cause was absent, not used, or a
+false reading on the complaint shifts (for example: the lot was thrown out before service; the thermometer
+was faulty that day).
+These are NOT contradictions: the reason a change was made, an earlier repair, a lesson that suggests
+checking something else first, a new hire, or a note that describes the same change (that supports the claim).
+Return JSON: verdict (supported, contradicted or unresolved), reason (one sentence),
+contradicting_line (the line on record copied verbatim, or "")."""
+
+
+def _on_record(*texts: str) -> list[str]:
+    # A generated graph answer can itself contain record-shaped lines.
+    return [line.strip() for text in texts
+            for line in (text or "").partition("Graph answer:")[0].splitlines()
+            if line.startswith(("OWNERNOTE ", "LESSON ", "INCIDENT "))]
+
+
+def _cited(line: str | None, on_record: list[str]) -> str | None:
+    """The on-record line the verifier quoted, or None if the quote is not on record."""
+    if not isinstance(line, str):
+        return None
+    q = " ".join(line.split()).casefold()
+    for rec in on_record:
+        if q == " ".join(rec.split()).casefold():
+            return rec
+    return None
+
+
+_ADVICE = re.compile(r"\b(check|look at|inspect|compare|make sure|watch)\b", re.I)
+_NEGATE = re.compile(r"\b(not|never|no|wasn't|didn't|isn't|thrown out|discarded|returned|faulty|"
+                     r"false reading|misread|wrong reading)\b", re.I)
+
+
+def _can_overturn(line: str, cause: dict, first_case: str) -> bool:
+    """Code-side limits on what may overturn the code checks. Only an owner note made on or after the
+    first complaint shift, that is not advice ('check X first'), and that does not simply describe the
+    same change. Lessons and past incidents are advice or other dates, never a contradiction."""
+    m = re.match(r"OWNERNOTE date=(\d{4}-\d{2}-\d{2})\s*\|", line)
+    if not m or not first_case:
+        return False
+    try:
+        if datetime.fromisoformat(m.group(1)) < datetime.fromisoformat(first_case):
+            return False
+    except ValueError:
+        return False
+    body = line.split("|", 1)[-1]
+    if _ADVICE.search(body):
+        return False
+    value = str(cause.get("value") or "").lower()
+    return not value or value not in body.lower() or bool(_NEGATE.search(body))
 
 
 def _family_category(attr: str | None) -> str:
@@ -55,6 +110,47 @@ def _strip_names(text: str, staff: list[dict]) -> str:
         if name and len(name) > 2:
             text = re.sub(re.escape(name), "a staff member", text, flags=re.I)
     return text
+
+
+_OWNER_LINE = re.compile(r"\bOWNERNOTE\b[^\n]*")
+_LESSON_LINE = re.compile(r"\b(?:LESSON|INCIDENT)\b[^\n]*")
+
+
+async def _store_terms(sid: str, trace: Trace) -> tuple[dict, list[str]]:
+    """The store's record and the words people use for it (name, city, street, aliases)."""
+    texts = await memory.recall_chunks(f"STORE id={sid} name city address aliases", ["ops_records"], trace, top_k=10)
+    rec = next((r for r in records.by_type(records.parse_records("\n".join(texts)), "STORE") if r.get("id") == sid), {})
+    terms = {sid, sid.split("-")[0], rec.get("name", ""), rec.get("city", ""), rec.get("address", "")}
+    terms |= {a.strip() for a in rec.get("aliases", "").split(";")}
+    return rec, sorted({t.lower() for t in terms if t and len(t.strip()) >= 3})
+
+
+async def recall_owner_and_lessons(sid: str, issue: str, trace: Trace) -> tuple[str, str]:
+    """Memory first: owner notes (owner_memory) and lessons (incidents).
+    The graph answer gives Cognee's reading; the exact OWNERNOTE / LESSON lines that mention this
+    store or issue are added so a weak graph answer cannot hide a note."""
+    rec, terms = await _store_terms(sid, trace)
+    where = rec.get("name") or sid
+    if rec.get("city"):
+        where += f" ({rec['city']}, store id {sid})"
+    lessons_ans, owner_ans, chunks = await asyncio.gather(
+        memory.recall_answer(f"Lessons from past {issue} incidents at {where} or other stores. "
+                             "What should be checked first?", ["incidents"], trace),
+        memory.recall_answer(f"What has the owner said about {where}: its suppliers, delivery partners, "
+                             "equipment, staffing or recent changes?", ["owner_memory"], trace),
+        memory.recall_chunks(f"OWNERNOTE LESSON INCIDENT {sid} {issue} {where}", ["owner_memory", "incidents"],
+                             trace, top_k=20),
+    )
+    text = "\n".join(chunks)
+    owner_lines = list(dict.fromkeys(m.group(0).strip() for m in _OWNER_LINE.finditer(text)))
+    lesson_lines = list(dict.fromkeys(m.group(0).strip() for m in _LESSON_LINE.finditer(text)))
+    owner_sel = [ln for ln in owner_lines if any(t in ln.lower() for t in terms) or "all stores" in ln.lower()]
+    lesson_sel = [ln for ln in lesson_lines if f"store={sid}" in ln or f"issue={issue}" in ln]
+    owner = "\n".join(x for x in [("Owner notes on record:\n" + "\n".join(owner_sel)) if owner_sel else "",
+                                   ("Graph answer: " + owner_ans) if owner_ans else ""] if x)
+    lessons = "\n".join(x for x in [("Past incidents and lessons on record:\n" + "\n".join(lesson_sel)) if lesson_sel else "",
+                                     ("Graph answer: " + lessons_ans) if lessons_ans else ""] if x)
+    return lessons, owner
 
 
 async def _progress(inc: dict, kind: str, text: str):
@@ -85,6 +181,30 @@ async def gather_ops(case_store: str, trace: Trace) -> tuple[list[dict], dict[st
     texts += await memory.recall_chunks("LOT SUPPLIER received since", ["ops_records"], trace, top_k=30)
     recs = records.parse_records("\n".join(texts))
     return recs, records.complete_shifts(recs)
+
+
+_OPS_TYPES = {"STORE", "SUPPLIER", "LOT", "SHIFT", "EQUIPMENT", "WEATHER", "STAFF", "MENU", "HOLD"}
+
+
+def _baseline_records(recs: list[dict], sid: str, ref: datetime) -> str:
+    """Give the lead whole records, prioritizing the case store without computing a diff."""
+    def at_store(r: dict) -> bool:
+        return r.get("store") == sid or (r["_type"] == "STORE" and r.get("id") == sid)
+
+    lines = []
+    remaining = 16_000
+    cutoff = ref.replace(tzinfo=None)
+    for r in sorted(recs, key=at_store, reverse=True):
+        kind = r["_type"]
+        if kind not in _OPS_TYPES:
+            continue
+        if kind == "SHIFT" and (not r.get("date") or not r.get("shift") or records.shift_start(r) >= cutoff):
+            continue
+        line = kind + " " + " | ".join(f"{k}={v}" for k, v in r.items() if k != "_type")
+        if len(line) <= remaining:
+            lines.append(line)
+            remaining -= len(line) + 1
+    return "\n".join(lines)
 
 
 def _records_for(category: str, recs: list[dict], case_store: str) -> list[str]:
@@ -205,41 +325,74 @@ async def investigate(inc_id: str) -> dict:
     inc.update({"mode": mode, "memory_enabled": settings["memory_enabled"], "status": "investigating"})
     store.save_incident(inc)
     trace = Trace()
+    t0 = time.monotonic()
+    timing: dict[str, float] = {}
+
+    def mark(step: str):
+        timing[step] = round(time.monotonic() - t0, 2)
+
     sid, issue = inc["store_id"], inc["issue_type"]
+    inc.pop("escalation", None)  # A follow-up can turn a single report into a cluster.
+    if len(inc["post_ids"]) == 1 and (issue == "hygiene" or any(_HYGIENE.search(t) for t in inc["post_texts"])):
+        # Send the safety check immediately, without waiting for retrieval or diagnosis.
+        await _progress(inc, "assessment", f"Single hygiene report at {sid}. Alerting the store manager.")
+        mark("assessment_s")
+        reason = ("Single hygiene report: escalated to the store manager for an immediate food-safety check; "
+                  "no root cause claimed from one report.")
+        inc.update({
+            "status": "reported", "cause": None, "unresolved": [reason], "findings": [],
+            "escalation": {"kind": "hygiene", "to": "store manager", "reason": reason},
+            "verifier": {"verdict": "unresolved", "checks": [
+                {"name": "single_hygiene_report", "passed": False, "detail": reason}]},
+            "diff": {"case_shifts": [], "control_shifts": [], "differing": []},
+            "evidence": [], "graph": build_graph(inc, [], None, [], False, False, []),
+            "lessons_used": "", "owner_notes_used": "", "timing": timing,
+        })
+        mark("diagnosis_s")
+        store.save_incident(inc)
+        if not inc.get("eval"):
+            body = (f"Perform an immediate food-safety check at {sid}. Review report {inc['post_ids'][0]} "
+                    f"and document the findings for incident {inc['id']}. No cause has been established.")
+            store.add_action(inc["id"], "ticket", "done", f"Hygiene check at {sid}", body)
+        await _progress(inc, "final", f"Escalated to the {sid} manager for a hygiene check. "
+                        "No root cause claimed from one report.")
+        if not inc.get("eval"):
+            await actions.after_report(inc)
+            asyncio.create_task(remember_incident(inc))
+        return inc
+
     ref = datetime.fromisoformat(inc["reference_time"])
     await _progress(inc, "assessment",
                     f"{len(inc['post_ids'])} {issue} complaint(s) at {sid}. Checking owner notes, lessons, "
                     f"lots, equipment and staffing" + ("." if settings["memory_enabled"] else " (Cognee is OFF)."))
+    mark("assessment_s")
 
-    # 1) Memory first: lessons and owner notes.
-    lessons, owner_notes = await asyncio.gather(
-        memory.recall_answer(f"Lessons from past {issue} incidents at {sid}. What should be checked first?",
-                             ["incidents"], trace),
-        memory.recall_answer(f"What has the owner said about {sid}, its suppliers, delivery partners, equipment or recent changes?",
-                             ["owner_memory"], trace),
-    )
-
-    # 2) Ops records from Cognee.
-    recs, shifts = await gather_ops(sid, trace)
+    # 1) Memory first: lessons and owner notes; 2) ops records from Cognee (in parallel).
+    (lessons, owner_notes), (recs, shifts) = await asyncio.gather(
+        recall_owner_and_lessons(sid, issue, trace), gather_ops(sid, trace))
+    mark("memory_s")
     case_ids = sorted(set(inc["case_shift_ids"]))
     cases = [shifts[c] for c in case_ids if c in shifts]
+    if mode == "llm_only":
+        cases = [c for c in cases if records.shift_start(c) < ref.replace(tzinfo=None)]
     staff = records.by_type(recs, "STAFF")
     weather = [w for w in records.by_type(recs, "WEATHER") if w.get("date") in {c["date"] for c in cases}]
     unresolved: list[str] = []
     if not cases:
         unresolved.append("No shift records found in memory for the complaint times.")
-    complaint_ids = await all_complaint_shift_ids(trace)
-    controls = records.select_controls(case_ids, shifts, ref, complaint_ids) if cases else []
-    differences = records.diff_shifts(cases, controls) if mode == "control_diff" else []
-    await _progress(inc, "progress",
-                    f"Compared {len(cases)} complaint shift(s) with {len(controls)} control shift(s). "
-                    + (f"Shared differences: {', '.join(d['attribute'] for d in differences if d['in_all_cases']) or 'none'}."
-                       if mode == "control_diff" else "LLM-only mode: no control diff."))
-
-    ctx = {"store_id": sid, "case_shifts": cases, "differences": differences, "records": recs,
-           "owner_notes": owner_notes, "lessons": lessons, "trace": trace}
+    controls, differences = [], []
     findings: list[dict] = []
     if mode == "control_diff":
+        complaint_ids = await all_complaint_shift_ids(trace)
+        controls = records.select_controls(case_ids, shifts, ref, complaint_ids) if cases else []
+        differences = records.diff_shifts(cases, controls)
+        shared = ", ".join(d["attribute"] for d in differences if d["in_all_cases"])
+        await _progress(inc, "progress",
+                        f"Compared {len(cases)} complaint shift(s) with {len(controls)} control shift(s). "
+                        f"Shared differences: {shared or 'none'}.")
+        mark("diff_s")
+        ctx = {"store_id": sid, "case_shifts": cases, "differences": differences, "records": recs,
+               "owner_notes": owner_notes, "lessons": lessons, "trace": trace}
         # 3) Subagents in parallel, one per category.
         findings = list(await asyncio.gather(*[run_subagent(c, ctx) for c in CATEGORIES]))
         await _progress(inc, "progress", "Subagents reported: " + "; ".join(
@@ -257,10 +410,11 @@ async def investigate(inc_id: str) -> dict:
         if attr not in allowed or (attr not in supported and supported):
             attr = (supported or list(allowed) or [None])[0]
     else:
-        raw = "\n".join(it["snippet"] for it in trace.items)[:6000]
+        await _progress(inc, "progress", f"LLM-only review of {len(cases)} complaint shift(s) and recalled records.")
         lead = await llm.json_chat("lead", LLM_ONLY_SYSTEM, {
-            "mode": mode, "complaints": inc["post_texts"], "recalled_memory": raw,
-            "owner_notes": owner_notes[:1500]}, model=config.AGENT_MODEL)
+            "mode": mode, "complaints": inc["post_texts"], "complaint_shifts": cases,
+            "recalled_records": _baseline_records(recs, sid, ref),
+            "owner_notes": owner_notes, "lessons": lessons}, model=config.AGENT_MODEL)
         attr, allowed = lead.get("attribute"), {}
 
     cause = None
@@ -273,13 +427,22 @@ async def investigate(inc_id: str) -> dict:
         checks = code_checks({"attribute": attr, "diff": d}, cases, controls, shifts, recs, ref, complaint_ids)
         passed = all(c["passed"] for c in checks)
         code_verdict = "supported" if passed else ("contradicted" if not d["in_all_cases"] else "unresolved")
+        first_case = min(c["date"] for c in cases)
         v = await llm.json_chat("verifier", VERIFIER_SYSTEM, {
-            "claim": cause, "checks": checks, "code_verdict": code_verdict,
+            "claim": cause, "checks": checks, "code_verdict": code_verdict, "first_case": first_case,
             "owner_notes": owner_notes[:1500], "lessons": lessons[:1500]}, model=config.AGENT_MODEL)
         verdict = code_verdict
-        if code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved"):
+        # Only a complete owner note can overturn a supported cause.
+        cited = _cited(v.get("contradicting_line"), _on_record(owner_notes))
+        if cited and not _can_overturn(cited, cause, first_case):
+            cited = None
+        if code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved") and cited:
             verdict = "unresolved"
-            checks.append({"name": "owner_notes", "passed": False, "detail": v.get("reason", "")})
+            checks.append({"name": "owner_notes", "passed": False, "detail": f"{v.get('reason', '')} On record: {cited}"})
+        elif code_verdict == "supported" and v.get("verdict") in ("contradicted", "unresolved"):
+            checks.append({"name": "owner_notes", "passed": True,
+                           "detail": "No owner note or lesson on record contradicts the claim. "
+                                     f"(Verifier concern not backed by a note: {v.get('reason', '')})"})
         else:
             checks.append({"name": "owner_notes", "passed": True, "detail": v.get("reason", "No contradiction found.")})
         cause["verdict"] = verdict
@@ -289,10 +452,18 @@ async def investigate(inc_id: str) -> dict:
                  "summary": lead.get("summary") or "", "confidence": lead.get("confidence") or "medium",
                  "verdict": "unverified"}
     else:
-        unresolved += lead.get("unresolved") or ["No input differs between complaint and control shifts."]
+        fallback = ("No input differs between complaint and control shifts." if mode == "control_diff"
+                    else "The recalled records do not establish a cause.")
+        unresolved += lead.get("unresolved") or [fallback]
 
+    mark("diagnosis_s")
     if cause:
-        cause["label"] = _strip_names(cause["label"], staff)
+        if isinstance(cause["value"], str):
+            cause["value"] = _strip_names(cause["value"], staff)
+        if cause["attribute"] in {"new_hire_on_shift", "staff", "employee"}:
+            cause["label"] = "Possible process or training gap on the shift"
+        else:
+            cause["label"] = _strip_names(cause["label"], staff)
         cause["summary"] = _strip_names(cause["summary"], staff)
 
     owner_hit = bool(cause and owner_notes and cause.get("value") and (
@@ -304,7 +475,7 @@ async def investigate(inc_id: str) -> dict:
         "diff": {"case_shifts": cases, "control_shifts": controls, "differing": differences},
         "evidence": trace.items, "verifier": verifier,
         "graph": build_graph(inc, cases, cause, recs, owner_hit, lesson_hit, weather),
-        "lessons_used": lessons[:600], "owner_notes_used": owner_notes[:600],
+        "lessons_used": lessons[:600], "owner_notes_used": owner_notes[:600], "timing": timing,
     })
     store.save_incident(inc)
     if cause:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -37,6 +38,22 @@ def enabled() -> bool:
     return bool(config.load_settings().get("memory_enabled", True))
 
 
+# Ablation switch (eval --no-owner-memory): Cognee stays on, but recalls skip these datasets.
+_excluded: set[str] = set()
+
+
+def exclude_datasets(names) -> None:
+    _excluded.clear()
+    _excluded.update(names or ())
+
+
+def _allowed(datasets: list[str], query: str, trace: "Trace | None") -> list[str]:
+    kept = [d for d in datasets if d not in _excluded]
+    if not kept and trace:
+        trace.add(",".join(datasets), query, "[dataset excluded for this run (ablation)]")
+    return kept
+
+
 async def setup():
     global _setup_done
     if _setup_done or config.MOCK_MEMORY:
@@ -51,6 +68,77 @@ async def setup():
         cognee.config.system_root_directory(str(config.COGNEE_DIR / "system"))
         cognee.config.data_root_directory(str(config.COGNEE_DIR / "data"))
         _setup_done = True
+
+
+# Cognee 1.6 with backend access control off keeps every dataset in one store, and recall's
+# `datasets=` filter does not narrow chunk results (each entry just echoes the requested
+# dataset name). We filter ourselves: map each chunk's data_id to the dataset that owns it.
+_data_owner: dict[str, str] = {}
+
+
+async def _refresh_data_owner() -> None:
+    import cognee
+
+    mapping = {}
+    for d in await cognee.datasets.list_datasets():
+        for item in await cognee.datasets.list_data(d.id):
+            mapping[str(item.id)] = d.name
+    _data_owner.clear()
+    _data_owner.update(mapping)
+
+
+def _data_id(e) -> str | None:
+    meta = getattr(e, "metadata", None) or (e.get("metadata") if isinstance(e, dict) else None) or {}
+    did = meta.get("data_id") if isinstance(meta, dict) else None
+    return str(did) if did else None
+
+
+async def _filter_to_datasets(entries: list, datasets: list[str]) -> list:
+    ids = [_data_id(e) for e in entries]
+    if any(i and i not in _data_owner for i in ids):
+        try:
+            await _refresh_data_owner()
+        except Exception as exc:  # pragma: no cover - keep recall working if the listing fails
+            log.warning("dataset map refresh failed, recall is unfiltered: %s", exc)
+            return entries
+    want = set(datasets)
+    return [e for e, i in zip(entries, ids) if i is None or _data_owner.get(i) in want]
+
+
+def _stitch(entries: list) -> list[str]:
+    """Cognee's chunker cuts record lines at chunk boundaries (e.g. the SoMa shift log splits
+    soma-02-2026-12-14-lunch across chunks 0 and 1), and a half line parses as an incomplete
+    record. Re-join consecutive chunks of the same document in chunk order; the cut is exact,
+    so plain concatenation restores the line."""
+    order: list = []
+    groups: dict[str, list] = {}
+    for e in entries:
+        did = _data_id(e)
+        meta = getattr(e, "metadata", None) or {}
+        idx = meta.get("chunk_index") if isinstance(meta, dict) else None
+        if did is None or not isinstance(idx, int):
+            order.append(("single", e))
+            continue
+        if did not in groups:
+            groups[did] = []
+            order.append(("doc", did))
+        groups[did].append((idx, _entry_text(e)))
+    out: list[str] = []
+    for kind, ref in order:
+        if kind == "single":
+            out.append(_entry_text(ref))
+            continue
+        parts = sorted(dict(groups[ref]).items())
+        run, last = [], None
+        for idx, text in parts:
+            if last is not None and idx != last + 1:
+                out.append("".join(run))
+                run = []
+            run.append(text)
+            last = idx
+        if run:
+            out.append("".join(run))
+    return out
 
 
 def _entry_text(e) -> str:
@@ -112,12 +200,53 @@ async def forget_dataset(dataset: str) -> dict:
 
 # ------------------------------------------------------------------ read
 
+PROJECT_DATASET = "crusttrace_project"
+
+
+async def build_project_notes(question: str, trace: Trace) -> tuple[str, str]:
+    """Ask the Build only. Never add project answers to the local Cognee graph."""
+    if not enabled():
+        return "", ""
+    url = os.getenv("CRUSTTRACE_BUILD_COGNEE_URL", "").rstrip("/")
+    key = os.getenv("CRUSTTRACE_BUILD_COGNEE_KEY")
+    if url.startswith("https://") and key:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=4) as client:
+                response = await asyncio.wait_for(client.post(
+                    url + "/api/v1/recall", headers={"X-Api-Key": key},
+                    json={"query": question, "search_type": "CHUNKS",
+                          "datasets": [PROJECT_DATASET], "top_k": 4},
+                ), timeout=5)
+                response.raise_for_status()
+                rows = response.json()
+            if isinstance(rows, list):
+                notes = "\n".join(r["text"].strip() for r in rows if isinstance(r, dict)
+                                  and r.get("dataset_name") == PROJECT_DATASET
+                                  and isinstance(r.get("text"), str) and r["text"].strip())
+                if notes:
+                    trace.add(PROJECT_DATASET, question, notes)
+                    return notes, f"Cognee Cloud · {PROJECT_DATASET}"
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
+            log.warning("Build recall unavailable, using the exported project record")
+
+    try:
+        notes = (config.ROOT / "docs" / "crusttrace_project.md").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "", ""
+    trace.add(PROJECT_DATASET, question, notes)
+    return notes, f"Cognee export · {PROJECT_DATASET}"
+
 async def recall_chunks(query: str, datasets: list[str], trace: Trace | None = None, *,
                         top_k: int = 30) -> list[str]:
     """Raw text chunks. Used to pull exact ops records (lexical match on IDs and dates)."""
     if not enabled():
         if trace:
             trace.add(",".join(datasets), query, "[memory disabled: Cognee OFF]")
+        return []
+    datasets = _allowed(datasets, query, trace)
+    if not datasets:
         return []
     await setup()
     if config.MOCK_MEMORY:
@@ -129,9 +258,11 @@ async def recall_chunks(query: str, datasets: list[str], trace: Trace | None = N
         texts = []
         for qtype in (SearchType.CHUNKS_LEXICAL, SearchType.CHUNKS):
             try:
-                res = await cognee.recall(query, query_type=qtype, datasets=datasets, top_k=top_k,
-                                          auto_route=False)
-                texts = [_entry_text(e) for e in res or []]
+                # Over-fetch: results span every dataset and are filtered down below.
+                res = await cognee.recall(query, query_type=qtype, datasets=datasets,
+                                          top_k=min(150, top_k * 3), auto_route=False)
+                res = (await _filter_to_datasets(list(res or []), datasets))[:top_k]
+                texts = _stitch(res)
             except Exception as exc:  # pragma: no cover - depends on Cognee build
                 log.warning("recall %s failed: %s", qtype, exc)
                 texts = []
@@ -148,6 +279,9 @@ async def recall_answer(query: str, datasets: list[str], trace: Trace | None = N
     if not enabled():
         if trace:
             trace.add(",".join(datasets), query, "[memory disabled: Cognee OFF]")
+        return ""
+    datasets = _allowed(datasets, query, trace)
+    if not datasets:
         return ""
     await setup()
     if config.MOCK_MEMORY:
