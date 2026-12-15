@@ -426,7 +426,12 @@ async def investigate(inc_id: str) -> dict:
 
     mark("diagnosis_s")
     if cause:
-        cause["label"] = _strip_names(cause["label"], staff)
+        if isinstance(cause["value"], str):
+            cause["value"] = _strip_names(cause["value"], staff)
+        if cause["attribute"] in {"new_hire_on_shift", "staff", "employee"}:
+            cause["label"] = "Possible process or training gap on the shift"
+        else:
+            cause["label"] = _strip_names(cause["label"], staff)
         cause["summary"] = _strip_names(cause["summary"], staff)
 
     owner_hit = bool(cause and owner_notes and cause.get("value") and (
