@@ -18,6 +18,7 @@ from .memory import Trace
 from .triage import all_complaint_shift_ids
 
 CATEGORIES = ["ingredient_lot", "equipment", "process", "environment", "supplier"]
+_HYGIENE = re.compile(r"\b(hair|bug|cockroach|roach|dirty|mold|mould|rat|mouse|food poisoning|sick)\b", re.I)
 
 SUBAGENT_SYSTEM = """You are the {category} investigator for a pizza chain incident.
 You get the complaint shifts, the differences found between complaint shifts and control shifts,
@@ -304,6 +305,35 @@ async def investigate(inc_id: str) -> dict:
         timing[step] = round(time.monotonic() - t0, 2)
 
     sid, issue = inc["store_id"], inc["issue_type"]
+    inc.pop("escalation", None)  # A follow-up can turn a single report into a cluster.
+    if len(inc["post_ids"]) == 1 and (issue == "hygiene" or any(_HYGIENE.search(t) for t in inc["post_texts"])):
+        # Send the safety check immediately, without waiting for retrieval or diagnosis.
+        await _progress(inc, "assessment", f"Single hygiene report at {sid}. Alerting the store manager.")
+        mark("assessment_s")
+        reason = ("Single hygiene report: escalated to the store manager for an immediate food-safety check; "
+                  "no root cause claimed from one report.")
+        inc.update({
+            "status": "reported", "cause": None, "unresolved": [reason], "findings": [],
+            "escalation": {"kind": "hygiene", "to": "store manager", "reason": reason},
+            "verifier": {"verdict": "unresolved", "checks": [
+                {"name": "single_hygiene_report", "passed": False, "detail": reason}]},
+            "diff": {"case_shifts": [], "control_shifts": [], "differing": []},
+            "evidence": [], "graph": build_graph(inc, [], None, [], False, False, []),
+            "lessons_used": "", "owner_notes_used": "", "timing": timing,
+        })
+        mark("diagnosis_s")
+        store.save_incident(inc)
+        if not inc.get("eval"):
+            body = (f"Perform an immediate food-safety check at {sid}. Review report {inc['post_ids'][0]} "
+                    f"and document the findings for incident {inc['id']}. No cause has been established.")
+            store.add_action(inc["id"], "ticket", "done", f"Hygiene check at {sid}", body)
+        await _progress(inc, "final", f"Escalated to the {sid} manager for a hygiene check. "
+                        "No root cause claimed from one report.")
+        if not inc.get("eval"):
+            await actions.after_report(inc)
+            asyncio.create_task(remember_incident(inc))
+        return inc
+
     ref = datetime.fromisoformat(inc["reference_time"])
     await _progress(inc, "assessment",
                     f"{len(inc['post_ids'])} {issue} complaint(s) at {sid}. Checking owner notes, lessons, "
