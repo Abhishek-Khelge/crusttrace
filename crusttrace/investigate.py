@@ -58,6 +58,47 @@ def _strip_names(text: str, staff: list[dict]) -> str:
     return text
 
 
+_OWNER_LINE = re.compile(r"\bOWNERNOTE\b[^\n]*")
+_LESSON_LINE = re.compile(r"\b(?:LESSON|INCIDENT)\b[^\n]*")
+
+
+async def _store_terms(sid: str, trace: Trace) -> tuple[dict, list[str]]:
+    """The store's record and the words people use for it (name, city, street, aliases)."""
+    texts = await memory.recall_chunks(f"STORE id={sid} name city address aliases", ["ops_records"], trace, top_k=10)
+    rec = next((r for r in records.by_type(records.parse_records("\n".join(texts)), "STORE") if r.get("id") == sid), {})
+    terms = {sid, sid.split("-")[0], rec.get("name", ""), rec.get("city", ""), rec.get("address", "")}
+    terms |= {a.strip() for a in rec.get("aliases", "").split(";")}
+    return rec, sorted({t.lower() for t in terms if t and len(t.strip()) >= 3})
+
+
+async def recall_owner_and_lessons(sid: str, issue: str, trace: Trace) -> tuple[str, str]:
+    """Memory first: owner notes (owner_memory) and lessons (incidents).
+    The graph answer gives Cognee's reading; the exact OWNERNOTE / LESSON lines that mention this
+    store or issue are added so a weak graph answer cannot hide a note."""
+    rec, terms = await _store_terms(sid, trace)
+    where = rec.get("name") or sid
+    if rec.get("city"):
+        where += f" ({rec['city']}, store id {sid})"
+    lessons_ans, owner_ans, chunks = await asyncio.gather(
+        memory.recall_answer(f"Lessons from past {issue} incidents at {where} or other stores. "
+                             "What should be checked first?", ["incidents"], trace),
+        memory.recall_answer(f"What has the owner said about {where}: its suppliers, delivery partners, "
+                             "equipment, staffing or recent changes?", ["owner_memory"], trace),
+        memory.recall_chunks(f"OWNERNOTE LESSON INCIDENT {sid} {issue} {where}", ["owner_memory", "incidents"],
+                             trace, top_k=20),
+    )
+    text = "\n".join(chunks)
+    owner_lines = list(dict.fromkeys(m.group(0).strip() for m in _OWNER_LINE.finditer(text)))
+    lesson_lines = list(dict.fromkeys(m.group(0).strip() for m in _LESSON_LINE.finditer(text)))
+    owner_sel = [ln for ln in owner_lines if any(t in ln.lower() for t in terms) or "all stores" in ln.lower()]
+    lesson_sel = [ln for ln in lesson_lines if f"store={sid}" in ln or f"issue={issue}" in ln]
+    owner = "\n".join(x for x in [("Owner notes on record:\n" + "\n".join(owner_sel)) if owner_sel else "",
+                                   ("Graph answer: " + owner_ans) if owner_ans else ""] if x)
+    lessons = "\n".join(x for x in [("Past incidents and lessons on record:\n" + "\n".join(lesson_sel)) if lesson_sel else "",
+                                     ("Graph answer: " + lessons_ans) if lessons_ans else ""] if x)
+    return lessons, owner
+
+
 async def _progress(inc: dict, kind: str, text: str):
     store.add_update(inc["id"], kind, text)
 
@@ -219,18 +260,10 @@ async def investigate(inc_id: str) -> dict:
                     f"lots, equipment and staffing" + ("." if settings["memory_enabled"] else " (Cognee is OFF)."))
     mark("assessment_s")
 
-    # 1) Memory first: lessons and owner notes.
-    lessons, owner_notes = await asyncio.gather(
-        memory.recall_answer(f"Lessons from past {issue} incidents at {sid}. What should be checked first?",
-                             ["incidents"], trace),
-        memory.recall_answer(f"What has the owner said about {sid}, its suppliers, delivery partners, equipment or recent changes?",
-                             ["owner_memory"], trace),
-    )
-
+    # 1) Memory first: lessons and owner notes; 2) ops records from Cognee (in parallel).
+    (lessons, owner_notes), (recs, shifts) = await asyncio.gather(
+        recall_owner_and_lessons(sid, issue, trace), gather_ops(sid, trace))
     mark("memory_s")
-    # 2) Ops records from Cognee.
-    recs, shifts = await gather_ops(sid, trace)
-    mark("ops_s")
     case_ids = sorted(set(inc["case_shift_ids"]))
     cases = [shifts[c] for c in case_ids if c in shifts]
     staff = records.by_type(recs, "STAFF")
