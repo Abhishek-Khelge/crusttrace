@@ -1,0 +1,38 @@
+Background (from the session that started this one):
+CrustTrace is a hackathon project (Cognee track, "Company Brain"), due at 16:15 PST today, code freeze 16:00. It watches social posts about a fictional 5-store pizza chain "Slice & Co", groups complaints into incidents, and finds the root cause (store, shift, ingredient lot, equipment, supplier) from ops records stored in a Cognee knowledge graph. Read `README.md` and `CONTRACTS.md` first. The repo was imported from a working scaffold; `python -m crusttrace.doctor` and `python -m crusttrace.load --reset` already pass in the main checkout against AIsa + Cognee 1.6.13 with local fastembed embeddings. Entire (entire.io) is enabled in the repo to record agent sessions as checkpoints; one mandatory judging item is a real decision checkpoint, which is your step 2. Two other sessions build in parallel: one owns the UI and API (`ui/`, `crusttrace/app.py`), one owns data, the social collector, README and a judges' verify script. The integrator merges your branch into main.
+
+Task:
+You own the eval and the Entire decision story for CrustTrace. Work only in your own worktree (check with `git rev-parse --show-toplevel` that you are not in `/Users/abhishekkhelge/AIHack/crusttrace` itself; that main checkout belongs to the integrator). Commit small and often (Entire turns each commit into a checkpoint). Do not push.
+
+Files you own: `crusttrace/investigate.py`, `crusttrace/eval.py`, `crusttrace/triage.py`, `crusttrace/records.py`, `crusttrace/memory.py`, `crusttrace/llm.py`, `docs/DECISION.md`. Do NOT edit `ui/`, `crusttrace/app.py`, `crusttrace/pipeline.py`, `crusttrace/social.py`, `data/`, `eval/ground_truth.json`, `README.md` (other sessions own them). If a scenario fails because of the data, say so in your report; do not change data to make it pass.
+
+Setup (never open, cat or print `.env`; Entire transcripts become public):
+```
+cp /Users/abhishekkhelge/AIHack/crusttrace/.env ./.env
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python -m crusttrace.doctor
+.venv/bin/python -m crusttrace.load --reset     # builds this worktree's own Cognee graph in .cognee_data/, about 2-3 minutes
+```
+
+Steps:
+0. Add an `--only <scenario>` flag to `crusttrace/eval.py` (e.g. `--only S1`) so a judges' verify script can run one scenario fast. Commit.
+1. Run `.venv/bin/python -m crusttrace.eval` (mode control_diff, Cognee on). Read `eval/results_*.json`. Fix code bugs until scenarios S1-S7 in `eval/ground_truth.json` give the expected answer. One commit per fix, with a message that says what was wrong. The eval must also keep working if a new scenario of the existing `{"unresolved": true}` kind is added later (a hair-in-food hygiene post: the right answer is escalate, claim no root cause); make sure a single hygiene complaint never gets a cause blamed on a person.
+2. Decision story (the Entire checkpoint judges will open). Run `--mode llm_only` (v1: LLM names a cause from recalled memory) and `--mode control_diff` (v2: code diffs complaint shifts against control shifts, then the verifier). Write `docs/DECISION.md`: what we tried (v1), what we learned (per scenario: what v1 blamed, e.g. weather or a new hire, and whether it was right), what changed (v2), with precision and recall for both. Precision = correct causes / causes reported. Recall = scenarios where the true cause was reported / scenarios that have a true cause. Claim only what you measured; if v1 does as well as v2, say so plainly. Commit with exactly this subject: `Decision: control-shift diff + verifier instead of LLM-only diagnosis`.
+3. Ablation: run `--no-memory` (Cognee off). Also add an eval flag `--no-owner-memory` that runs with Cognee on but without the `owner_memory` and `incidents` datasets, and run it. Add an "Ablation" table to `docs/DECISION.md` with the three runs side by side, plus seconds per investigation. Commit.
+4. Note latency: targets are first assessment under 30 s and a supported diagnosis under 2 min per investigation. Record what you measured in `docs/DECISION.md`.
+
+Models are on the AIsa gateway (free tier): `qwen3.7-flash` (agent, thinking already turned off in `crusttrace/llm.py`) and `qwen-flash` (fast, and Cognee's own model). Other models return HTTP 402; do not switch to them. If AIsa returns 429, lower concurrency and retry rather than changing models.
+
+Done when: the decision commit and the ablation commit are on your branch. End your final message with a table of precision, recall and seconds per investigation for the 4 runs, each scenario's result in control_diff mode, the decision commit SHA, your branch name, and anything unresolved.
+
+Shared notes folder for this group of sessions (outside the repo; read siblings' notes there, leave hand-over notes or large findings there instead of pasting them into messages): /Users/abhishekkhelge/Library/Application Support/Claude/side-session-notes/local_4eba8388-b65b-4fe8-904e-fe292f13e272
+
+---
+
+<task-notification>
+<task-id>bn7wtyri8</task-id>
+<tool-use-id>toolu_01EGbEaBXVxFkyASJBsJJoFB</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-abhishekkhelge-AIHack-crusttrace--claude-worktrees-eval-decision-d19f34/b46e3916-e5f5-4f42-989c-5a6b063960ba/tasks/bn7wtyri8.output</output-file>
+<status>completed</status>
+<summary>Background command "Copy env, create venv, install deps, run doctor" completed (exit code 0)</summary>
+</task-notification>
