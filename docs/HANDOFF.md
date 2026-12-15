@@ -1,43 +1,35 @@
-# Handoff: state at 14:45 PST, Dec 15
+# CrustTrace handoff for submission
 
-## Done
+## Integrated on main
 
-**`main`** (3 commits)
-- The scaffold is imported, and Entire is turned on for Claude Code (`.entire/`, `.claude/settings.json`).
-- Models: AIsa free tier. `qwen3.7-flash` is the agent, `qwen-flash` is the fast model and Cognee's model. Qwen thinking is off, so calls take about 1 s. GPT and Claude models on AIsa return 402 (top-up required).
-- `python -m crusttrace.doctor` passes. `python -m crusttrace.load --reset` builds the whole graph in about 2 min.
+All three branches are merged locally. Nothing has been pushed.
 
-**`claude/eval-decision-d19f34`** (worktree `.claude/worktrees/eval-decision-d19f34`)
-- `eval.py`: adds `--only S1`, `--strict`, `--no-owner-memory` and per-investigation timing.
-- `llm.py`: caps parallel AIsa calls and backs off on 429 and 5xx.
-- `memory.py`: `recall_chunks` ignored its dataset filter. It also lost 5 of 40 shift records when a chunk boundary split a record line.
-- `investigate.py`: owner notes and lessons never reached the agents.
-- Last commit is a WIP verifier fix that has not been run (see pending item 1).
-- Last eval result (control_diff, before the WIP commit): the right attribute was found in all 5 cause scenarios. The verifier marked S1 to S3 "unresolved", so they don't count as reported. Precision is 1.0, recall 0.4, and 4 of 7 scenarios are correct. Each investigation takes about 14.6 s, and the first assessment comes after about 1.4 s.
+| Merge | Branch | What landed |
+| --- | --- | --- |
+| `bbeb0c2` | `claude/collector-verify-ba3048` | X and Reddit collection, S8, judges' script and README |
+| `ea2362a` | `claude/eval-decision-d19f34` | Memory fixes, verifier, hygiene escalation, fair baseline, decision record and isolated Cognee project export |
+| `fdf5d9d` | `claude/ui-demo-1015e6` | Demo UI, API, timeouts, owner chat and feedback |
 
-**`claude/ui-demo-1015e6`** (worktree `.claude/worktrees/ui-demo-1015e6`)
-- UI and API for the demo path: time limits, a status bar, a memory panel, an inline graph path, an Ask-the-build fallback, lessons that stay store-neutral, and memory-off steps shown as skipped.
-- This session was stopped mid-turn, so the 7 demo steps are not all verified in a browser.
+The only conflict was in `owner.py`. The UI version supplies chat, feedback and timeouts. Ask the Build uses the eval branch's project reader and checkpoint excerpts, wrapped in the UI timeouts. Memory off and placeholder-only input return without inventing answers.
 
-**`claude/collector-verify-ba3048`** (worktree `.claude/worktrees/collector-verify-ba3048`)
-- `social.py`: adds `search_reddit` and `search_social` (X and Reddit together, author handles hashed). Both were tested live.
-- Scenario S8: a hair-in-food post (`x_1009`, oakland-03, 2026-12-13 lunch). The correct result is unresolved.
-- `scripts/verify.sh` prints PASS once `--only` from the eval branch is merged.
-- README updated.
+Social pull now passes query and limit to both sources. Doctor hides the key and returns failure on failed checks. The judges' script uses the evaluator's strict exit status. Live grouping skips eval incidents so a simulated complaint can open a real ticket and lot hold.
 
-## Pending, in order
-1. **Verifier:** finish the WIP commit on the eval branch so S1 to S3 come out `supported`. Rerun `python -m crusttrace.eval`.
-2. **Merge:** merge the 3 branches into `main`. They touch different files, so conflicts should be small. Then run `python -m crusttrace.load --reset`, because S8 added a post.
-3. **Small fixes:** in `crusttrace/app.py`, point `POST /api/social/pull` at `social.search_social`. In `crusttrace/doctor.py`, stop printing the key prefix and exit 1 when any check fails.
-4. **Decision commit:** run `eval --mode llm_only` and `eval --mode control_diff`. Write `docs/DECISION.md`: v1 vs v2, what v1 blamed in each scenario, and precision and recall for both. Commit with the subject `Decision: control-shift diff + verifier instead of LLM-only diagnosis`.
-5. **Ablation:** run `eval --no-memory` and `eval --no-owner-memory`. Add a table to `docs/DECISION.md` and commit.
-6. **Demo:** run `uvicorn crusttrace.app:app --port 8000` and click through the 7 steps in README "Demo script".
-7. **Entire stretch:** find the decision commit with `entire checkpoint list`. Save the output of `entire checkpoint explain <id>` to `data/build/checkpoint_<id>.md` with the ID on line 1. Run `python -m crusttrace.load --only build`, then ask the build panel. Optional: open a Trail on the verifier change.
-8. **Snyk:** you sign in with `npx snyk auth`, then run `npx snyk test --file=requirements.txt` and `npx snyk code test`. Fix and commit.
-9. **Before push:** run `entire checkpoint explain <id> --full` and look for keys. Check the git email. Push. Rotate the AIsa key after judging.
-10. **Backup:** record a backup demo video.
+## Verified on main
 
-## Rules
-- Never open, cat or print `.env`. Entire checkpoints hold agent transcripts.
-- Use AIsa Qwen models only. On a 429, lower concurrency.
-- Commit small and often.
+The main virtual environment passed compilation, app import and doctor. A full reset loaded all five datasets, including the new Oakland hygiene report. The live models were `qwen3.7-flash` and `qwen-flash`.
+
+- **Control run** passed 8/8 with precision 1.00 and recall 1.00. Seven investigations averaged 10.6 seconds and peaked at 14.7 seconds. First assessment averaged 1.5 seconds and peaked at 2.4 seconds. S7 ended at triage.
+- **S8** escalated to the store manager in both modes with no cause or person named.
+- **Judges' check** ended in PASS with `bash scripts/verify.sh`.
+- **API smoke test** sent `x_1101` first. Mission incident `inc_1` reported sauce lot B-114 (Redfield Tomato Co) as supported. The local ticket and lot hold were done. Replies remained unapproved drafts. Owner chat saved the supplier change to `owner_memory`. The server is stopped.
+- **Demo state** already contains the smoke-test incident and owner note. To replay from a clean queue, run `.venv/bin/python -m crusttrace.load --reset` before starting the server. This clears local demo state. Run one load or eval at a time.
+- **Ask the Build** answered “Why does CrustTrace compare against control stores?” with both the Cognee project export and Entire checkpoint `01M9Y0FW45AHWQHK4SE3ZYJJ20` as sources. This is the checkpoint for integration result `ad7a931`. Entire reports no checkpoint for the original decision commit `893b65d`. Only the comparison excerpt was loaded into build history. The project export stays outside the operational graph. The optional direct cloud connection still needs server credentials.
+
+See [the decision record](DECISION.md) for the original seven-scenario comparison and ablations. The API smoke test did not cover the entire browser walkthrough.
+
+## Before submission
+
+1. Authenticate with `npx snyk auth`, then run `npx snyk test --file=requirements.txt` and `npx snyk code test`. Review findings before publishing.
+2. Confirm the Git author identity and review outgoing Entire checkpoints. The tracked-file scan found zero matches. The integration checkpoint had two broad matches, both scan commands, and zero key-shaped matches. Repeat the checks after further commits. Keep secrets and raw transcripts out of public output.
+3. Push main and the intended checkpoints after review. Record a backup demo video and submit by 16:15 PST.
+4. Rotate the AIsa key after judging.
