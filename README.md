@@ -11,18 +11,17 @@ CrustTrace watches social posts about a restaurant chain, links each complaint t
 
 All data in this repo is fictional sample data for "Slice & Co", a 5-store pizza chain.
 
-## For judges (start here)
+## Results
 
-**[docs/JUDGES.md](docs/JUDGES.md)** maps every mandatory and bonus requirement to the file, commit or command that shows it, and says plainly what works and what was not built.
+Measured on the seeded scenarios in `eval/ground_truth.json` (single runs). Details in [docs/DECISION.md](docs/DECISION.md).
 
-| Result (seeded scenarios, measured) | Value |
-| --- | --- |
-| Control comparison + verifier, Cognee on | 7/7 correct, precision 1.00, recall 1.00, 13.6 s per investigation |
-| LLM-only baseline (v1) | 6/7, precision 0.83: it blamed a sauce lot that 3 of 5 control shifts also used |
-| Cognee off (ablation) | recall 0.00: the agent cannot name any cause |
-| Integrated `main`, S1 to S8 | 8/8; first assessment 1.5 s against a 30 s target |
-| Decision commit (Entire) | [`893b65d`](https://github.com/Abhishek-Khelge/crusttrace/commit/893b65d), write-up in [docs/DECISION.md](docs/DECISION.md) |
-| One-command check | `bash scripts/verify.sh` prints PASS or FAIL |
+| Setup | Correct | Precision | Recall | Seconds per investigation |
+| --- | ---: | ---: | ---: | ---: |
+| Shift comparison + verifier (default) | 7/7 | 1.00 | 1.00 | 13.6 |
+| LLM picks the cause on its own | 6/7 | 0.83 | 1.00 | 10.9 |
+| Cognee turned off | 2/7 | n/a | 0.00 | 6.0 |
+
+Without Cognee the agent has no shift records to compare, so it can't name a cause. Not built yet: the Cognee MCP server, Entire Trails, and separate data per chain.
 
 ## Quick start (macOS)
 
