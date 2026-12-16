@@ -85,7 +85,7 @@ async def startup():
             store.save_incident(inc)
             store.add_update(inc["id"], "final", "Investigation interrupted by a server restart. Send the post again.")
     _refresh_graph()  # warm the graph page (about 30 s) so the Graph button opens at once
-    store.add_update(None, "info", "CrustTrace started. Memory lives in Cognee on disk; owner notes and lessons "
+    store.add_update(None, "info", "Why Was It Soggy? started. Memory lives in Cognee on disk; owner notes and lessons "
                                    "from before the restart are still there.")
 
 

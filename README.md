@@ -1,4 +1,6 @@
-# CrustTrace
+# Why Was It Soggy?
+
+*Restaurant complaint root-cause agent (codename CrustTrace: the Python package and commands keep that name).*
 
 CrustTrace watches social posts about a restaurant chain, links each complaint to the store, shift, ingredient lot, equipment and supplier behind it, and tells the owner the likely cause with evidence. It remembers what the owner says and learns from corrections.
 
